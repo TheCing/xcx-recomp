@@ -96,8 +96,7 @@ The mod is the 0.1.22 tree plus additions. Master is 401 commits past v0.1.22.
 2. **Port to master locally:** branch `coop/m90403-port` off `origin/master`, copy the mod's new files, redo the eight
    shared-file changes by hand on master, build without `--install` into a copy of the game folder. Credit m90403 in
    the commit and `THIRD_PARTY_NOTICES.md` (the mod is MIT).
-3. **Two PCs over Tailscale:** the launcher's online mode below works between two games on one PC; the next test is
-   two machines on one tailnet. After that: the DTLS link (Mbed TLS, so a fake host cannot test password guesses),
+3. **Two PCs over Tailscale:** works (the launcher's online mode below). Next: the DTLS link (Mbed TLS, so a fake host cannot test password guesses),
    rejoining a session, and a way to meet without a VPN (rendezvous or relay).
 
 ## Playing online
@@ -122,5 +121,5 @@ On the guest's computer, with the host's Tailscale address (`tailscale ip -4` on
 - The link is the mod's first one (`native_net_link = cng`: P-256 ECDH and AES-256-GCM through Windows CNG); this
   build has no Mbed TLS. Anyone who can answer the guest's call can test password guesses offline, so keep the
   password long; on Tailscale only the tailnet's own machines can reach the game at all.
-- Checked on one PC (host and guest over 127.0.0.1): the link connected, both games completed the two-player join,
-  and nothing was lost or forged. Not yet tried between two computers.
+- Checked on one PC (host and guest over 127.0.0.1), then between two PCs on one tailnet: the link connected, both
+  games completed the two-player join, and in about 17,000 datagrams at a 35 ms round trip nothing was lost or forged.
