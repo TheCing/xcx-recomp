@@ -270,13 +270,45 @@ static int profile_of(void) {
 
 const char *cfg_device_profile(void) { return profile_of() ? "deck" : "desktop"; }
 
-static const char *raw_get(const char *name) {
+static const char *raw_lookup(const char *name) {
     const char *e = getenv(name);
     if (e || strncmp(name, PREFIX, PREFIX_LEN)) return e;
     int n = __atomic_load_n(&n_entries, __ATOMIC_ACQUIRE);
     for (int i = 0; i < n; i++)
         if (!strcasecmp(entries[i].key, name + PREFIX_LEN)) return __atomic_load_n(&entries[i].value, __ATOMIC_ACQUIRE);
     return NULL;
+}
+
+// The co-op runtime reads its XCX_NATIVE_* / XCX_COOP_* keys in its per-packet and per-slot loops, thousands of times a
+// second; each lookup was a getenv (about 1 us) plus a scan of every entry (V183 manual: one enemy-wire check per carrier
+// took 1.3 ms, the host ran at 20-24 fps). Those keys come from the environment or xcx.ini at start and nothing sets
+// them in the environment later, so their lookups are remembered until the next cfg_set/cfg_reset (version). An
+// environment value is copied, so the memo never points into the C runtime's environment table.
+typedef struct { const char *name; const char *value; unsigned version; int env; } CfgMemo;
+static CfgMemo memo[64];
+static PlatMutex memo_lock = PLAT_MUTEX_INIT;
+
+static const char *raw_get(const char *name) {
+    if (strncmp(name, "XCX_NATIVE_", 11) && strncmp(name, "XCX_COOP_", 9)) return raw_lookup(name);
+    unsigned v = __atomic_load_n(&version, __ATOMIC_ACQUIRE);
+    plat_mutex_lock(&memo_lock);
+    CfgMemo *m = NULL;
+    for (size_t i = 0, h = ((uintptr_t)name >> 3) % 64; i < 64; i++) {
+        CfgMemo *c = &memo[(h + i) % 64];
+        if (c->name == name || (c->name && !strcmp(c->name, name))) { m = c; break; }
+        if (!c->name) { m = c; m->name = name; m->version = v - 1; break; }
+    }
+    const char *value;
+    if (!m) value = raw_lookup(name);   // table full: uncached, as before
+    else if (m->version == v) value = m->value;
+    else {
+        const char *e = getenv(name);
+        value = e ? strdup(e) : raw_lookup(name);   // an old copy is kept: a caller may still hold it
+        if (e && !value) value = e;
+        m->value = value; m->env = e != NULL; m->version = v;
+    }
+    plat_mutex_unlock(&memo_lock);
+    return value;
 }
 
 const char *cfg_get(const char *name) {

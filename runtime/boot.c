@@ -26,6 +26,7 @@
 #include "test_hooks.h"
 #include "vk.h"
 #include "platform/platform.h"
+#include "coop_native_session.h"
 
 #define SYM_INIT_START "_ZN2nn4init5StartEmmPFvvES2_S2_"
 // main: return addresses of nnMain's SetFocusHandlingMode call (1.2.1 from this port's analysis of main; 1.4.3 from
@@ -117,6 +118,12 @@ void rt_boot_event(const char *what, Cpu *c, const char *detail) {
     uint64_t ret = c->x[30];
     caller(c, at, sizeof at);
     if (!strcmp(what, "checkpoint")) {
+        // XCX has no focus-mode boot checkpoint. Its multiplayer state machine
+        // changes this ordinary OS setting after boot, including --seconds runs.
+        if (!CHECKPOINT_RET) {
+            rt_log("boot: runtime %s from %s (no focus boot checkpoint in this game)", detail, at);
+            return;
+        }
         if (ret != main_mod->base + CHECKPOINT_RET)
             rt_fatal("boot: checkpoint %s reached from %s, expected main+%#llx", detail, at,
                      (unsigned long long)CHECKPOINT_RET);
@@ -407,7 +414,11 @@ void rt_frame_presented(const tex_t *t, uint64_t n) {
         free(pic);
     }
     int64_t w = cfg->seconds ? frame_step_world_us() : -1;
-    if (!quit && (w < 0 || (double)w < cfg->seconds * 1e6)) return;
+    int counter_stop = cfg->stop_at_counter && plat_counter() >= cfg->stop_at_counter;
+    if (!quit && !counter_stop && (w < 0 || (double)w < cfg->seconds * 1e6)) return;
+    if (counter_stop)
+        rt_log("boot: coordinated counter deadline reached %llu; application stop, native retirement not asserted",
+               (unsigned long long)cfg->stop_at_counter);
     if (cfg->shot) save_shot(t, cfg->shot, 0);
     GfxStats g = gfx_stats();
     rt_logf("boot: frames %llu presented (nvn calls %llu, distinct %llu, unimplemented %llu, validation errors %llu, "
@@ -479,6 +490,7 @@ void rt_boot(void) {
     cb_addr[0] = hostfn_register("<rtld loader_ready>", cb_loader_ready);
     cb_addr[1] = hostfn_register("<rtld module_inits>", cb_module_inits);
     cb_addr[2] = hostfn_register("<rtld module_finis>", cb_module_finis);
+    rt_coop_native_session_register();
     hostfn_seal();
     uint64_t held = plat_now_ms();
     if (warm) plat_thread_join(warm);

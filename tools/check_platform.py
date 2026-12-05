@@ -16,6 +16,13 @@ from pathlib import Path
 # Per-file allowlist of shared files that still use Win32, with the reason. Each keeps its Win32 side under #ifdef _WIN32
 # beside a POSIX side.
 ALLOWED = {
+    # The co-op port (m90403's split-screen co-op, THIRD_PARTY_NOTICES.md) as it came: Windows only so far. Each still
+    # has to move behind platform.h (UDP, timers, the CNG crypto) before co-op can build elsewhere.
+    "coop_native_net.c": "co-op online link: ECDH and AES-GCM through Windows CNG (BCrypt*), Winsock",
+    "coop_native_session_transport.c": "co-op session link: Winsock UDP loaded at run time, thread id, performance counter",
+    "coop_transport.c": "co-op's earlier hand-made link (off in the launcher): Winsock UDP loaded at run time",
+    "coop_enemy_channel.c": "co-op's earlier enemy channel (off in the launcher): Winsock UDP loaded at run time",
+    "coop_encounter_wire.c": "co-op's earlier encounter link (off in the launcher): Winsock UDP loaded at run time",
     "kernel.c": "the thread dump's host stacks (SuspendThread, GetThreadContext, the exe's unwind tables); elsewhere "
                 "the dump gives the guest call chain alone",
     "main.c": "Windows-only debugging: the XCX_WATCH write watchpoint and the diagnostics exception handler",

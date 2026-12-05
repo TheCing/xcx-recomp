@@ -19,6 +19,7 @@
 #include <wctype.h>
 
 #include "platform.h"
+#include "win32_safe_copy.h"
 
 _Static_assert(sizeof(PlatMutex) == sizeof(SRWLOCK), "PlatMutex holds an SRWLOCK");
 _Static_assert(sizeof(PlatCond) == sizeof(CONDITION_VARIABLE), "PlatCond holds a CONDITION_VARIABLE");
@@ -1042,7 +1043,12 @@ int plat_wait_process_exit(uint32_t pid, uint32_t ms) {
     return r == WAIT_OBJECT_0;
 }
 
+// A plain copy whose fault the vectored handler in win32_safe_copy.h turns into a 0 return (it was ReadProcessMemory,
+// a system call per read). Falls back to that call if the handler could not be registered.
 int plat_mem_read(uint64_t addr, void *out, size_t n) {
+    if (!n) return 1;
+    if (addr + n < addr) return 0;
+    if (win32_safe_copy_ready()) return win32_safe_copy(out, (const void *)(uintptr_t)addr, n);
     SIZE_T got = 0;
     return ReadProcessMemory(GetCurrentProcess(), (const void *)(uintptr_t)addr, out, n, &got) && got == n;
 }

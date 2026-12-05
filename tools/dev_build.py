@@ -207,7 +207,7 @@ class Lock:
         self.f.close()
 
 
-def lift(python, src, gen, logs, force, game=None):
+def lift(python, src, gen, logs, force, game=None, coop=False):
     """gen.py (and with a game folder, cheats.py first) into gen, unless the inputs and gen are what the last lift
     recorded. Returns the seconds it took, or None when skipped."""
     exefs = src / 'exefs' if game else src
@@ -215,6 +215,8 @@ def lift(python, src, gen, logs, force, game=None):
     builtin = ROOT / 'tools' / 'data' / 'cheats'
     cheats = cheat_files(mods) if mods else []
     gen_opts = ['--mod-menu-hook'] if game else []   # installer/steps.py Lift: 2.0.0, the one version it builds
+    if coop:   # the co-op hooks (recomp/coop_hooks.py), as the co-op mod's own installer lifts them
+        gen_opts.append('--coop-hook')
     # tools/cheats.py names each patch set after its mod folder, so the cheat files' paths count too
     key = digest('lift-2', lifter_versions(python), *gen_opts, ROOT / 'recomp', ROOT / 'tools' / 'check_content.py', exefs,
                  *([ROOT / 'tools' / 'cheats.py', builtin] if game else []),
@@ -339,14 +341,18 @@ def main():
     ap.add_argument('--game', type=Path, help='a game folder the installer made, to build against')
     ap.add_argument('--setup', type=Path, help='an unpacked XCX-Setup release folder whose toolchain to build with')
     ap.add_argument('--install', action='store_true', help='with --game: copy the build into the game folder')
+    ap.add_argument('--coop', action='store_true', help='with --game: the co-op build (recomp/coop_hooks.py) in a work '
+                    'folder of its own; never installed')
     ap.add_argument('--force-lift', action='store_true', help='lift every chunk, even when the inputs look unchanged')
     ap.add_argument('--no-pgo', action='store_true', help='with --setup: build without the execution profile')
     ap.add_argument('--cpu', choices=('x86-64-v3', 'x86-64-v2'), default='x86-64-v3',
                     help='x86-64 level (default x86-64-v3; x86-64-v2 for CPUs without AVX2)')
     ap.add_argument('--work', type=Path, help='with --game: the work folder (default build/dev/<folder name>-<hash>)')
     args = ap.parse_args()
-    if (args.install or args.work) and not args.game:
-        ap.error('--install and --work need --game')
+    if (args.install or args.work or args.coop) and not args.game:
+        ap.error('--install, --work and --coop need --game')
+    if args.coop and args.install:
+        ap.error('--coop builds are not installed into the game folder: run the exe from the work folder')
     if args.no_pgo and not args.setup:
         ap.error('--no-pgo needs --setup: without it there is no execution profile')
     if args.install and WIN and not args.setup:
@@ -366,11 +372,14 @@ def main():
         game = args.game.resolve()
         if not (game / 'exefs' / 'main').is_file():
             sys.exit(f'{game}: no exefs/main (not a game folder the installer made)')
-        name = f'{game}\0{ROOT}'
+        name = f'{game}\0{ROOT}' + ('\0coop' if args.coop else '')
         work = (args.work or ROOT / 'build' / 'dev' /
-                f'{game.name}-{hashlib.sha256((name.lower() if WIN else name).encode()).hexdigest()[:8]}').resolve()
+                f'{game.name}{"-coop" if args.coop else ""}-{hashlib.sha256((name.lower() if WIN else name).encode()).hexdigest()[:8]}').resolve()
         src, gen, build = game, work / 'gen', work / 'build'
-        paths = ['--exefs', game / 'exefs', '--romfs', game / 'romfs', '--profile', game / 'profile']
+        # a co-op build never points at the game folder's own profile (the player's real save): its default profile
+        # is in the work folder, and the launcher gives each of the two games its own
+        profile = work / 'profile' if args.coop else game / 'profile'
+        paths = ['--exefs', game / 'exefs', '--romfs', game / 'romfs', '--profile', profile]
     else:
         game = None
         src = ROOT / 'build' / 'extracted' / VERSION / 'exefs'
@@ -386,7 +395,10 @@ def main():
 
     with Lock(work):
         print('[1/3] lift')
-        t = lift(python, src, gen, logs, args.force_lift, game)
+        if args.coop:   # recomp/coop_hooks.py reads these at import; the co-op mod's installer sets both
+            os.environ['XCX_BUILD_OFFLINE_OPENING'] = '1'
+            os.environ['XCX_BUILD_OPENING_TRACE'] = '1'
+        t = lift(python, src, gen, logs, args.force_lift, game, args.coop)
         if t is None:
             print('  inputs and output unchanged, skipped')
         else:

@@ -16,6 +16,8 @@
 #include "cheats.h"
 #include "host.h"
 #include "input.h"
+#include "input_device.h"
+#include "input_live.h"
 #include "input_glyphs.h"
 #include "input_map.h"
 #include "input_wsys.h"
@@ -34,6 +36,7 @@ static int glyph_family;
 static GlyphIntentSample glyph_sample;
 static volatile int32_t g_block, g_menu;
 static SDL_Gamepad *pad;
+static const char *pad_device;       // startup selection: auto, none, or an exact SDL device path
 static uint64_t next_scan;
 static int pad_rumble;               // the open gamepad has rumble motors
 static volatile int32_t pad_labels[4];  // ... and the labels of its south, east, west, north buttons (PAD_LABEL_*), any thread
@@ -152,6 +155,28 @@ int input_script_done(void) {
 static int fake_state;                      // XCX_FAKE_PAD: 0 not set up, 1 on, -1 off (fake_start)
 static int32_t fake_script[2][2];           // the script's sticks this poll, raw SDL axes (y down)
 static int fake_script_on[2];               // ... and whether a stick line holds each stick
+
+static InputLive *live_input;
+static int live_input_initialized;
+static InputLiveStats live_input_reported;
+static void live_input_close(void) { input_live_close(live_input); live_input = NULL; }
+static void live_input_apply(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
+    if (!live_input_initialized) {
+        live_input_initialized = 1;
+        live_input = input_live_create(cfg_get("XCX_INPUT_LIVE_SCRIPT"));
+        if (live_input) { atexit(live_input_close); rt_log("input: explicit developer live queue enabled"); }
+    }
+    if (!live_input) return;
+    input_live_apply(live_input, plat_now_ns() / 1000000, b, sl, sr);
+    const InputLiveStats *s = input_live_stats(live_input);
+    if (s->accepted != live_input_reported.accepted || s->rejected != live_input_reported.rejected ||
+        s->io_errors != live_input_reported.io_errors) {
+        rt_log("input: live queue accepted %llu rejected %llu io-errors %llu sequence %llu",
+               (unsigned long long)s->accepted, (unsigned long long)s->rejected,
+               (unsigned long long)s->io_errors, (unsigned long long)s->last_sequence);
+        live_input_reported = *s;
+    }
+}
 
 static void script_apply(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
     if (!script_state) script_load();
@@ -498,7 +523,7 @@ static void pad_sticks(int16_t raw[4], int32_t sl[2], int32_t sr[2]) {
     input_stick_shape(raw[2], raw[3], tune[1].cx, tune[1].cy, tune[1].dead, tune_round, sr);
 }
 
-// Open the first gamepad when none is open or the open one went away; logs once per change.
+// Reopen only the configured device after disconnect; auto preserves the original first-pad behavior.
 static void scan_pads(void) {
     if (pad && SDL_GamepadConnected(pad)) return;
     if (pad) {
@@ -508,11 +533,15 @@ static void scan_pads(void) {
         glyph_family = GLYPH_PAD_UNKNOWN;
         rt_log("input: gamepad disconnected");
     }
-    int n = 0;
-    SDL_JoystickID *ids = SDL_GetGamepads(&n);
-    for (int i = 0; ids && i < n && !pad; i++)
-        if (fake_state != 1 || ids[i] == fake_id) pad = SDL_OpenGamepad(ids[i]);   // XCX_FAKE_PAD alone
-    SDL_free(ids);
+    if (fake_state == 1) {   // XCX_FAKE_PAD alone
+        int n = 0;
+        SDL_JoystickID *ids = SDL_GetGamepads(&n);
+        for (int i = 0; ids && i < n && !pad; i++)
+            if (ids[i] == fake_id) pad = SDL_OpenGamepad(ids[i]);
+        SDL_free(ids);
+    } else {
+        pad = input_device_open(pad_device);   // XCX_PAD_DEVICE: auto (the first gamepad), none, or one device path
+    }
     if (!pad) return;
     pad_rumble = SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
     pad_east_a = SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_EAST) == SDL_GAMEPAD_BUTTON_LABEL_A;
@@ -540,6 +569,8 @@ static void scan_pads(void) {
     int motion = SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL);
     rt_log("input: gamepad \"%s\" (%s, %s, east button %s)", SDL_GetGamepadName(pad), pad_rumble ? "rumble" : "no rumble",
            motion ? "gyro and accelerometer" : "no motion sensors", pad_east_a ? "labelled A" : "not labelled A");
+    const char *path = SDL_GetGamepadPath(pad);
+    rt_log("input: selected device %s (pad_device = %s)", path ? path : "<no path>", pad_device);
 }
 
 // Under lock: the layout of the open gamepad, picked again when a setting or the gamepad changed; logs each change.
@@ -582,6 +613,9 @@ static void start(void) {
     binds_refresh();
     const char *e = cfg_get("XCX_INPUT");
     if (e && !strcmp(e, "none")) { state = -1; rt_log("input: disabled (XCX_INPUT=none)"); return; }
+    pad_device = cfg_get("XCX_PAD_DEVICE");
+    if (!pad_device || !*pad_device) pad_device = "auto";
+    rt_log("input: controller selection %s (missing explicit devices never fall back)", pad_device);
     if (!SDL_Init(SDL_INIT_GAMEPAD)) { state = -1; rt_log("input: SDL gamepad init failed (%s), keyboard only", SDL_GetError()); }
     else state = 1;
     if (state == 1) {
@@ -683,6 +717,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
                glyph_intent.source == GLYPH_SOURCE_PAD ? "controller" : glyph_intent.source == GLYPH_SOURCE_KEYBOARD ? "keyboard/mouse" : "none",
                glyph_family);
     script_apply(&b, sl, sr);
+    live_input_apply(&b, sl, sr);
     rec_apply(b, sl, sr);
     // L+R+ZL+ZR held for a second ask whether to quit, over the game or the open menu (before the menu's gate, which
     // empties the pad while the menu is open). A switched-on cheat that acts on the four buttons (Custom Augments)

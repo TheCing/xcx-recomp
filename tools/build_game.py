@@ -315,6 +315,8 @@ def runtime_sources(skip=()):
 def runtime_object(out, src):
     """obj/runtime/<path below runtime>.o, so platform/win32.c cannot collide with a top-level win32.c."""
     src = Path(src)
+    if src.parent.parent.name == 'mbedtls':   # deps/mbedtls/library: its sha256.c and others share names with ours
+        return out / 'obj' / 'mbedtls' / (src.stem + '.o')
     rel = src.relative_to(RUNTIME) if src.is_relative_to(RUNTIME) else Path(src.name)
     return out / 'obj' / 'runtime' / rel.with_suffix('.o')
 
@@ -372,6 +374,14 @@ def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=False, runtime_lib=
     rt_inc = f'{inc} -I {cmd_path(out)} -I {vma} -I {imgui}'   # romfs_config.h, vk_mem_alloc.h (+ deps headers), imgui.h
     if lua:
         rt_inc += f' -I {cmd_path(lua)}'
+    # Mbed TLS (deps/mbedtls, Apache-2.0): the DTLS link of online co-op (runtime/coop_native_net.c). Its library
+    # sources are compiled as they are, with deps/mbedtls/xcx_mbedtls_config.h choosing DTLS 1.2 and one cipher suite.
+    mbedtls = ROOT / 'deps' / 'mbedtls'
+    if WIN and (mbedtls / 'library').is_dir():
+        rt_inc += (f' -DXCX_HAVE_MBEDTLS -include {cmd_path(mbedtls / "xcx_mbedtls_select.h")} -I {cmd_path(mbedtls)}'
+                   f' -I {cmd_path(mbedtls / "include")}')
+    else:
+        mbedtls = None
     libs = [f'-L {cmd_path(DEPS / "lib")}'] + (LLVM_LINK_LIBS if WIN else LINK_LIBS) if DEPS else LINK_LIBS
     lines = [
         '# Written by tools/build_game.py; do not edit.',
@@ -425,6 +435,8 @@ def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=False, runtime_lib=
     if lua:
         sources += sorted(p for p in lua.glob('*.c') if p.name not in {'lua.c', 'luac.c', 'linit.c'}
                           and (not p.name.endswith('lib.c') or p.name in lua_libs))
+    if mbedtls:
+        sources += sorted((mbedtls / 'library').glob('*.c'))
     if make_lib:
         sources = [p for p in sources if p.name not in INSTALL_SIDE]
     elif runtime_lib:
@@ -438,6 +450,10 @@ def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=False, runtime_lib=
                          f'{ninja_path(RUNTIME / "xcx.ico")}')
         else:
             lines.append(f'build {ninja_path(o)}: cc_rt {ninja_path(src)}{pgo_dep}')
+            # The session modules' static variables go to sections that can be saved and put back
+            # (runtime/session_state.c), so that another co-op session can start in the same process.
+            if WIN and Path(src).parent == RUNTIME and Path(src).name.startswith(('coop_native_', 'coop_local_')):
+                lines.append(f'  rtflags = $rtflags -include {cmd_path(RUNTIME / "coop_state_section.h")}')
         rt.append(o)
     objs['runtime'] = rt
     every = [o for v in objs.values() for o in v]

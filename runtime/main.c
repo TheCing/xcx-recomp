@@ -19,6 +19,7 @@
 //     --seconds S       run the game (implies --boot's start-up) until the world clock (game time since the loaded
 //                       save's first frame) passed S seconds, then exit 0 at that present
 //     --shot PNG        with --seconds: save that frame; env XCX_GPU=null|vulkan selects the back end
+//     --stop-at-counter N  with --seconds: also stop at the first present at/after an absolute platform counter
 //     (no mode)         run the game
 //
 // Also here: the runtime services the generated code calls besides rt_dispatch and rt_svc (rt_brk, rt_udf,
@@ -271,12 +272,12 @@ static int readable(uint64_t a, uint64_t n) { return plat_mem_readable(a, n); }
 // XCX_WATCH=<hex guest address>: a debugging write watchpoint. A thread makes the page read-only once it is committed;
 // the first writes to it are logged with the lifted function and guest call chain, the page is made writable for the
 // writer, and the thread arms it again 50 ms later (16 hits at most).
-static volatile uint64_t watch_page;
-static volatile LONG watch_hits, watch_armed;
+static volatile uint64_t watch_page, watch_lo, watch_hi;
+static volatile LONG watch_hits, watch_armed, watch_limit = 16;
 
 static DWORD WINAPI watch_thread(void *arg) {
     (void)arg;
-    while (watch_hits < 16) {
+    while (watch_hits < watch_limit) {
         if (!watch_armed) {
             MEMORY_BASIC_INFORMATION mbi;
             DWORD old;
@@ -296,6 +297,13 @@ static int watch_hit(EXCEPTION_POINTERS *ep) {
         return 0;
     DWORD old;
     VirtualProtect((void *)(uintptr_t)watch_page, 4096, PAGE_READWRITE, &old);
+    if (watch_hi && (r->ExceptionInformation[1] < watch_lo || r->ExceptionInformation[1] >= watch_hi)) {
+        watch_armed = 0;   // another field on the page: let it write, re-arm on the watch thread's next tick
+        return 1;
+    }
+    if (watch_hi)
+        rt_logf("watch: byte before the write %02x (range %#llx-%#llx)\n", *(volatile unsigned char *)(uintptr_t)r->ExceptionInformation[1],
+                (unsigned long long)watch_lo, (unsigned long long)watch_hi);
     char d[160];
     uint64_t f = lifted_function((uintptr_t)ep->ContextRecord->Rip);
     rt_logf("watch: write %#llx from host xcx.exe rip %p, lifted f_%llx = %s\n",
@@ -329,6 +337,20 @@ static int watch_hit(EXCEPTION_POINTERS *ep) {
 // unhandled one ends the process with no other trace.
 static LONG CALLBACK watch_handler(EXCEPTION_POINTERS *ep) {
     return watch_hit(ep) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+}
+
+void rt_watch_range(uint64_t addr, uint64_t len) {
+    static volatile LONG started;
+    if (!addr || !len || (addr & ~4095ull) != ((addr + len - 1) & ~4095ull) || watch_page ||
+        InterlockedCompareExchange(&started, 1, 0))
+        return;
+    watch_lo = addr;
+    watch_hi = addr + len;
+    watch_limit = 24;
+    watch_page = addr & ~4095ull;
+    AddVectoredExceptionHandler(1, watch_handler);
+    CloseHandle(CreateThread(NULL, 0, watch_thread, NULL, 0, NULL));
+    rt_log("watch: armed on writes to %#llx-%#llx", (unsigned long long)watch_lo, (unsigned long long)watch_hi);
 }
 
 static LONG CALLBACK diag_handler(EXCEPTION_POINTERS *ep) {
@@ -366,6 +388,9 @@ static LONG CALLBACK diag_handler(EXCEPTION_POINTERS *ep) {
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
+#endif
+#ifndef _WIN32
+void rt_watch_range(uint64_t addr, uint64_t len) { (void)addr; (void)len; }
 #endif
 
 // The crash report: each line goes to the log (stderr and logs\xcx.log) and to crash.txt (rt_crash_report_path),
@@ -751,6 +776,7 @@ static const char USAGE[] =
     "\n"
     "modes (none: play the game):\n"
     "  --seconds S [--shot PNG]   play until S seconds of game time, then exit (optionally saving that frame)\n"
+    "  --stop-at-counter N        with --seconds: also stop at this performance counter value\n"
     "  --boot                     run the game to the first NVN call\n"
     "  --selftest | --probe-loader | --probe-cfg | --probe-cheats | --probe-kernel | --probe-ipc | --probe-services |\n"
     "  --probe-fs | --probe-gfx-abi | --probe-nvn | --probe-nvn-tex | --probe-window | --probe-shader | --probe-vkmem |\n"
@@ -760,6 +786,23 @@ static const char USAGE[] =
 static int usage(const char *argv0) {
     fprintf(stderr, USAGE, argv0);
     return 2;
+}
+
+static int parse_stop_counter(const char *text, uint64_t *out) {
+    uint64_t value = 0;
+    if (!text || !*text) return 0;
+    for (const unsigned char *p = (const unsigned char *)text; *p; ++p) {
+        if (*p < '0' || *p > '9' || value > (UINT64_MAX - (*p - '0')) / 10) return 0;
+        value = value * 10 + (*p - '0');
+    }
+    if (!value) return 0;
+    *out = value;
+    return 1;
+}
+
+static int valid_stop_counter(uint64_t deadline, uint64_t now, uint64_t hz) {
+    // Bound the optional experiment deadline to fifteen minutes; never wrap.
+    return hz && hz <= UINT64_MAX / 900 && deadline > now && deadline - now <= hz * 900;
 }
 
 // Paths for a moved or copied folder (a Setup install moved to another drive, tools/package_build.py). Per path:
@@ -901,6 +944,9 @@ int main(int argc, char **argv) {
             double s = strtod(argv[i], &end);
             if (*end || !(s > 0) || s > 1e6) return usage(argv[0]);
             cfg.seconds = s;
+        } else if (!strcmp(argv[i], "--stop-at-counter")) {
+            if (++i == argc || cfg.stop_at_counter || !parse_stop_counter(argv[i], &cfg.stop_at_counter))
+                return usage(argv[0]);
         } else if (!strcmp(argv[i], "--shot")) {
             if (++i == argc) return usage(argv[0]);
             cfg.shot = argv[i];
@@ -912,6 +958,8 @@ int main(int argc, char **argv) {
     }
     if (cfg.shot && !cfg.seconds) return usage(argv[0]);
     if (cfg.seconds && mode) return usage(argv[0]);
+    if (cfg.stop_at_counter && (!cfg.seconds ||
+        !valid_stop_counter(cfg.stop_at_counter, plat_counter(), plat_counter_hz()))) return usage(argv[0]);
     log_open(!mode);
     test_hooks_init();   // after the settings and the log: whether any test key is set (test_hooks.h)
     if (!mode) {

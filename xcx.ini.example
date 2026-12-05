@@ -152,6 +152,10 @@
 # pause_in_background = 0
 
 [input]
+# Controller for this process: auto (first available, default), none (keyboard/mouse only),
+# or an exact SDL device path. Restart required. Missing explicit devices never fall back.
+# Two local Xbox controllers: host XInput#0, guest XInput#1 (Windows controller slots).
+# pad_device = auto
 # Gamepad motion controls (0 = off) and vibration (0 = off).
 # motion = 1
 # rumble = 1

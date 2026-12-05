@@ -53,6 +53,7 @@ sys.path.insert(0, str(ROOT / 'recomp'))
 
 import flags  # noqa: E402
 import mod_menu  # noqa: E402
+import coop_hooks  # noqa: E402
 import appendage  # noqa: E402
 import battle_music  # noqa: E402
 import dev_warp  # noqa: E402
@@ -240,10 +241,12 @@ def partition(est, max_fns, max_bytes, big_fn):
 class Emitter:
     """C for the functions of one module. starts is the set of every function start of the module."""
 
-    def __init__(self, mod, starts, patched=None, reg_locals=regs.LOCALS, callee_saved=True, spins=None, mod_menu_hook=False):
+    def __init__(self, mod, starts, patched=None, reg_locals=regs.LOCALS, callee_saved=True, spins=None, mod_menu_hook=False,
+                 coop_hook=False):
         # Everything the emitted text depends on is also in the --emit-cache keys (generator_key, module_key,
         # chunk_key): a new argument goes into opts in main(), or into chunk_key.
         self.mod_menu_hook = mod_menu_hook and mod.name == "main"
+        self.coop_hook = coop_hook and mod.name == "main"
         self.mod = mod
         self.battle_music = battle_music.verified(mod)
         self.appendage = appendage.verified(mod)
@@ -432,6 +435,10 @@ class Emitter:
         # flags would not survive; such functions keep NZCV in c->nzcv.
         # The same holds for registers in locals (recomp/regs.py): fb_<entry> keeps them in the Cpu too.
         local = not all_labels
+        if self.coop_hook:
+            for site, required_entry, required_end in coop_hooks.CONTRACTS:
+                if entry <= site < end and (entry != required_entry or end != required_end or not local):
+                    raise ValueError('Co-op hook: actor or jump-wrapper function contract changed')
         spill, reload, reload_call = (regs.SPILL, regs.RELOAD, regs.RELOAD_CALL) if local else ('', '', '')
         succ = self.flow(insns, entry, end, tables) if local else None
         if self.mod_menu_hook and entry == mod_menu.ENTRY:
@@ -604,6 +611,41 @@ class Emitter:
             a = entry + 4 * i
             if a in labels:
                 emit(None, f'L_{a:x}:;')
+            if self.coop_hook and a in coop_hooks.SITES:
+                # The adapter may call a game movement handler and restores the entire Cpu.
+                # Sync locals so the borrowed game-thread context is current.
+                trace_site = coop_hooks.SESSION_SERVICE_SITES.get(a, ('', ''))[0].startswith('xcx_opening_')
+                delayed = coop_hooks.OFFLINE_OPENING and not trace_site and a not in coop_hooks.BOOKKEEPING_SITES
+                if delayed:
+                    if a == coop_hooks.SESSION_CONTROLLER_SITE:
+                        emit(i, f'    {spill}xcx_opening_offline_tick(c, c->x[19]);{reload}')
+                    emit(i, '    if (xcx_opening_connected()) {')
+                if a in coop_hooks.SESSION_START_SITES:
+                    host = coop_hooks.SESSION_START_SITES[a]
+                    emit(i, f'    {spill}if (xcx_native_session_start_override(c, {host})) return;{reload}')
+                elif a == coop_hooks.SESSION_CONFIG_SITE:
+                    emit(i, f'    {spill}if (xcx_native_session_start_config_override(c)) return;{reload}')
+                elif a in coop_hooks.SESSION_SERVICE_SITES:
+                    callback, _ = coop_hooks.SESSION_SERVICE_SITES[a]
+                    emit(i, f'    {spill}if ({callback}(c)) return;{reload}')
+                elif a in coop_hooks.SESSION_SITES:
+                    kind, register = coop_hooks.SESSION_SITES[a]
+                    emit(i, f'    {spill}rt_coop_session_observe(c, c->x[{register}], {kind});{reload}')
+                elif a == coop_hooks.COMBAT_SITE:
+                    # Read-only observer borrows the completed job before the
+                    # following original call transfers ownership to the queue.
+                    emit(i, f'    {spill}rt_coop_combat_observe_job(c->x[0], c->x[1], c->sp, c->x[29]);{reload}')
+                elif a in (coop_hooks.JUMP_START_SITE, coop_hooks.JUMP_END_SITE):
+                    # This observer receives only the spilled actor, never Cpu or input.
+                    # End's null-actor path also reaches the site and is rejected there.
+                    edge = 1 if a == coop_hooks.JUMP_START_SITE else 2
+                    emit(i, f'    {spill}rt_coop_actor_local_jump(c->x[19], {edge});{reload}')
+                else:
+                    callback = 'rt_coop_actor_pre_tick' if a == coop_hooks.PRE_SITE else 'rt_coop_actor_tick'
+                    actor_register = 20 if a == coop_hooks.PRE_SITE else 19
+                    emit(i, f'    {spill}{callback}(c, c->x[{actor_register}], VSF32(8));{reload}')
+                if delayed:
+                    emit(i, '    }')
             if self.mod_menu_hook and a == mod_menu.SITE:
                 # Read X19 through the register planner; the borrowed pointer never leaves this call.
                 emit(i, f'    if (rt_mod_menu_select(c->x[19])) goto L_{mod_menu.HANDLED:x};')
@@ -662,6 +704,9 @@ class Emitter:
                 if i is not None:
                     texts[i] += line
             clean = {i for i, ins in enumerate(insns) if entry + 4 * i not in self.patched
+                     # The co-op sync precedes this instruction; its own writes
+                     # remain dirty and must reach the Cpu at the next spill.
+                     and not (self.coop_hook and entry + 4 * i in coop_hooks.SITES)
                      and (ins.kind in ('bl', 'blr') or (ins.kind == 'op' and regs.RELOAD in texts[i]))}
             rp = regs.plan(texts, succ, clean, self.reg_locals, self.kept)
             if rp.regs:
@@ -696,6 +741,19 @@ def chunk_text(name, number, emitter, fns):
         hook_header += '#include "mod_state.h"\n'
     if any(re.search(r'\bregion_\w+\(', s) for s in body):
         hook_header += '#include "regions.h"\n'
+    if any('rt_coop_actor_' in s for s in body):
+        hook_header += '#include "coop_actor.h"\n'
+    if any('rt_coop_combat_observe_job' in s for s in body):
+        hook_header += '#include "coop_combat_observe.h"\n'
+    if any('rt_coop_session_observe(' in s for s in body):
+        hook_header += '#include "coop_session_observe.h"\n'
+    if any('xcx_native_session_start_override(' in s or 'xcx_native_session_start_config_override(' in s for s in body):
+        hook_header += '#include "coop_native_session_start.h"\n'
+    if any('xcx_opening_connected(' in s for s in body):
+        hook_header += '#include "coop_native_session.h"\n'
+    for include in sorted({include for callback, include in coop_hooks.SESSION_SERVICE_SITES.values()
+                           if any(callback + '(' in s for s in body)}):
+        hook_header += f'#include "{include}"\n'
     return (header(f'{name} chunk {number:04d}') + '#include "cpu.h"\n#include "simd.h"\n' + hook_header + '\n' + protos + '\n'
             + '\n\n'.join(body) + '\n')
 
@@ -958,11 +1016,22 @@ def main():
     ap.add_argument('--emit-cache', action='store_true',
                     help=f'skip chunks whose inputs are unchanged since the last run into --out (<mod>/{EMIT_CACHE}); '
                          'for development builds that keep --out between runs')
+    ap.add_argument('--coop-hook', action='store_true', help='experimental checked XCX 2.0.0 party-actor hook')
     args = ap.parse_args()
-    opts = {'reg_locals': args.reg_locals, 'callee_saved': not args.no_callee_saved_trust, 'mod_menu_hook': args.mod_menu_hook}
+    opts = {'reg_locals': args.reg_locals, 'callee_saved': not args.no_callee_saved_trust,
+            'mod_menu_hook': args.mod_menu_hook, 'coop_hook': args.coop_hook}
+    # recomp/coop_hooks.py reads two build settings from the environment (XCX_BUILD_OFFLINE_OPENING and
+    # XCX_BUILD_OPENING_TRACE); they change the emitted text, so they join the options in the --emit-cache key.
+    coop_env = (coop_hooks.OFFLINE_OPENING, coop_hooks.OPENING_TRACE) if args.coop_hook else None
 
     t0 = time.perf_counter()
     mods = layout(args.exefs)
+    if args.coop_hook:
+        if args.limit or 'main' not in args.modules.split(','):
+            raise SystemExit('Co-op hook: main must be generated without --limit')
+        main = Module('main', args.exefs / 'main', next(b for n, b, _ in mods if n == 'main'), 'c')
+        coop_hooks.validate(main, (args.exefs / 'main').read_bytes())
+        del main
     if args.mod_menu_hook:
         if args.limit or 'main' not in args.modules.split(','):
             raise SystemExit('Mod menu: main must be generated without --limit')
@@ -972,6 +1041,8 @@ def main():
     write_layout(mods, args.out)
     write_if_changed(args.out / 'mod_menu_config.h', '// ' + GENERATED_MARKER + '\n#pragma once\n#define MOD_MENU_HOOKS ' + str(int(args.mod_menu_hook)) + '\n')
     table = patches.load(args.patches, mods) if args.patches else patches.Table()
+    if args.coop_hook:
+        coop_hooks.validate_patches(table)
     load_menu.validate_patches(table)
     dev_warp.validate_patches(table)
     mod_state.validate_patches(table)
@@ -987,7 +1058,7 @@ def main():
         raise SystemExit(f'not in {args.exefs}: {", ".join(sorted(unknown))}')
 
     paths, starts_abs, info, tasks = {}, {}, {}, []
-    gkey = generator_key(opts) if args.emit_cache else None
+    gkey = generator_key({**opts, 'coop_env': coop_env}) if args.emit_cache else None
     keys, caches = {}, {}   # (module, chunk number): cache key; module: its loaded .emit-cache.json
     for name, base, _ in mods:
         if name not in want:

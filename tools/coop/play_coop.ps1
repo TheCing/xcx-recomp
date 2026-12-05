@@ -1,0 +1,304 @@
+# Two-player split-screen co-op from a dev build of this checkout: prepares two run folders and starts both games.
+#
+# Adapted from play-coop.ps1 of m90403's XCX co-op split-screen 0.1.3-alpha (MIT, THIRD_PARTY_NOTICES.md): the settings
+# each game gets, the Begin window and the log watch are theirs. What is ours: the run folders are set up here from a
+# `tools/dev_build.py --coop` build instead of by their installer, and the co-op saves are copied from a profile once.
+#
+#   powershell -ExecutionPolicy Bypass -File tools\coop\play_coop.ps1 -Game <game folder> [-Exe <xcx.exe>]
+#       [-CoopDir <folder>] [-SaveFrom <profile folder>] [-HostPad <device>] [-GuestPad <device>] [-PrepareOnly]
+#       [-SplitScreen] [-NoControllerCheck] [-AutoBegin]
+#
+# -Game          the game folder the installer made (exefs, romfs and the shader caches are read from it; nothing in it
+#                is written)
+# -Exe           the co-op xcx.exe; default: the newest build\dev\*-coop-*\build\xcx.exe of this checkout
+# -CoopDir       where the run folders, saves and logs go; default: "<game folder>-coop-dev" beside the game folder
+# -SaveFrom      the profile folder (it holds a folder named save) both co-op saves are copied from when they don't
+#                exist yet; default: the game folder's own profile, which is only read
+# -PrepareOnly   set up the run folders and settings, start nothing
+# -SplitScreen  borderless halves filling the primary display, host on top, guest below (default: two ordinary
+#                windows side by side, host left, guest right, each a little under half the display wide)
+# -HostPad, -GuestPad  the controller of each game, as the device path the launcher lists at start (pad_device in
+#                xcx.ini); default: an Xbox controller for the host if one is connected, the next controller for the guest
+# -NoControllerCheck  start although fewer than two controllers answer
+# -AutoBegin     unattended test: each game confirms its title screen by itself and co-op begins as soon as both
+#                players stand in the world
+#
+# Layout of -CoopDir:
+#   host\, guest\        xcx.exe, its DLLs, romfs-index.bin, the shader caches (copied once) and xcx.ini (rewritten
+#                        at every start); the game reads xcx.ini beside its exe
+#   saves\host, saves\guest   each game's profile: a copy of -SaveFrom made once and never overwritten here
+#   logs\                the newest ten sessions' logs
+#
+# The host plays in the left window (top half with -SplitScreen), the guest in the right one (bottom half); any two controllers SDL knows work (Xbox, DualSense,
+# Switch Pro and so on). Both games start single-player; when
+# both players stand in the world, "Begin Split-Screen Co-op" in the small window connects them.
+param([Parameter(Mandatory=$true)][string]$Game,[string]$Exe='',[string]$CoopDir='',[string]$SaveFrom='',[string]$HostPad='',[string]$GuestPad='',
+      [switch]$PrepareOnly,[switch]$SplitScreen,[switch]$NoControllerCheck,[switch]$AutoBegin)
+$ErrorActionPreference='Stop'
+$repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$Game=(Resolve-Path -LiteralPath $Game).Path
+foreach ($need in 'exefs','romfs') {
+    if (!(Test-Path -LiteralPath (Join-Path $Game $need) -PathType Container)) { throw "'$Game' has no '$need' folder: not a game folder the installer made." }
+}
+if (!$Exe) {
+    $Exe=Get-ChildItem -Path (Join-Path $repo 'build\dev') -Directory -Filter '*-coop-*' -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName 'build\xcx.exe') -ErrorAction SilentlyContinue } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
+    if (!$Exe) { throw "No co-op build found. Build one: python tools\dev_build.py --game `"$Game`" --coop" }
+}
+$Exe=(Resolve-Path -LiteralPath $Exe).Path
+$built=Split-Path $Exe -Parent
+if (!$CoopDir) { $CoopDir="$Game-coop-dev" }
+if (!$SaveFrom) { $SaveFrom=Join-Path $Game 'profile' }
+New-Item -ItemType Directory -Path $CoopDir -Force | Out-Null
+$CoopDir=(Resolve-Path -LiteralPath $CoopDir).Path
+if ($CoopDir -eq $Game -or $CoopDir.StartsWith("$Game\")) { throw '-CoopDir must be outside the game folder.' }
+$logs=Join-Path $CoopDir 'logs'
+New-Item -ItemType Directory -Path $logs -Force | Out-Null
+if (@(Get-Process -Name xcx -ErrorAction SilentlyContinue).Count) { throw 'A game is already open. Close it before starting co-op.' }
+
+# ---- the run folders: the exe and what lies beside it, from the build; the caches, once, from the game folder
+foreach ($role in 'host','guest') {
+    $run=Join-Path $CoopDir $role
+    New-Item -ItemType Directory -Path (Join-Path $run 'build-cache') -Force | Out-Null
+    Copy-Item -LiteralPath $Exe -Destination $run -Force
+    Get-ChildItem -LiteralPath $built -Filter '*.dll' | Copy-Item -Destination $run -Force   # the DLLs it was linked with
+    Copy-Item -LiteralPath (Join-Path $built 'romfs-index.bin') -Destination $run -Force
+    $status=Join-Path $built 'build-cache\cheats.status'
+    if (Test-Path -LiteralPath $status) { Copy-Item -LiteralPath $status -Destination (Join-Path $run 'build-cache') -Force }
+    foreach ($file in 'xcx_xlate.exe','xcx_xlate.id','nvngx_dlss.dll') {
+        $from=Join-Path $Game $file
+        if (Test-Path -LiteralPath $from) { Copy-Item -LiteralPath $from -Destination $run -Force }
+        elseif ($file -ne 'nvngx_dlss.dll') { throw "The game folder has no $file." }
+    }
+    # Shader and pipeline caches: a copy per game, so the two never write one file, and the first start doesn't
+    # translate every shader again. Only copied when missing; each game keeps its own afterwards.
+    foreach ($cache in 'shader-cache','pipeline-cache.bin','pipeline-keys.bin','shader-answers.bin','shader-programs.bin') {
+        $from=Join-Path $Game $cache; $to=Join-Path $run $cache
+        if ((Test-Path -LiteralPath $from) -and !(Test-Path -LiteralPath $to)) { Copy-Item -LiteralPath $from -Destination $to -Recurse }
+    }
+}
+
+# ---- the saves: copied once from -SaveFrom, never overwritten
+$saves=Join-Path $CoopDir 'saves'
+New-Item -ItemType Directory -Path $saves -Force | Out-Null
+foreach ($role in 'host','guest') {
+    $target=Join-Path $saves $role
+    if (Test-Path -LiteralPath $target) { continue }
+    if (!(Test-Path -LiteralPath (Join-Path $SaveFrom 'save') -PathType Container)) { throw "'$SaveFrom' has no 'save' folder." }
+    New-Item -ItemType Directory -Path $target | Out-Null
+    # the profile without its scratch folders
+    Get-ChildItem -LiteralPath $SaveFrom | Where-Object { $_.Name -notin 'cache','temp' } |
+        Copy-Item -Destination $target -Recurse
+    Write-Host "saves\${role}: copied from $SaveFrom"
+}
+
+# ---- the picture size: half of the primary display in real pixels, or a plain window
+Add-Type -Namespace XcxCoop -Name Native -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(System.IntPtr value);
+[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+[DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
+[DllImport("user32.dll")] private static extern bool SetWindowPos(System.IntPtr window, System.IntPtr after, int x, int y, int width, int height, uint flags);
+public static bool RaiseWithoutFocus(System.IntPtr window) { return SetWindowPos(window, new System.IntPtr(-1), 0, 0, 0, 0, 0x13); }
+'@
+if (-not [XcxCoop.Native]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [void][XcxCoop.Native]::SetProcessDPIAware() }
+$displayWidth=[XcxCoop.Native]::GetSystemMetrics(0); $displayHeight=[XcxCoop.Native]::GetSystemMetrics(1)
+if (-not $SplitScreen) {
+    # 16:9, narrow enough that two windows with their borders fit side by side
+    $windowWidth=([int][Math]::Floor($displayWidth/2)-32) -band (-bnot 15); $windowHeight=[int]($windowWidth*9/16) -band (-bnot 1)
+    if ($windowWidth -lt 640) { $windowWidth=640; $windowHeight=360 }
+    $size="${windowWidth}x${windowHeight}"
+} else {
+    $halfWidth=$displayWidth -band (-bnot 1); $halfHeight=[int][Math]::Floor($displayHeight/2) -band (-bnot 1)
+    if ($halfWidth -lt 640 -or $halfHeight -lt 360) { throw "The primary display ($displayWidth x $displayHeight) is too small for split-screen." }
+    $size="${halfWidth}x${halfHeight}"
+}
+
+# ---- the controllers: the game opens the one whose SDL device path is its pad_device, so list them with the same
+# SDL3.dll. XInput pads are named XInput#<slot>; others (DualSense, Switch Pro) by their HID path.
+Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class XcxCoopSdl {
+    const string Dll = @"$(Join-Path $built 'SDL3.dll')";
+    [DllImport(Dll, CallingConvention=CallingConvention.Cdecl)] static extern bool SDL_Init(uint flags);
+    [DllImport(Dll, CallingConvention=CallingConvention.Cdecl)] static extern void SDL_Quit();
+    [DllImport(Dll, CallingConvention=CallingConvention.Cdecl)] static extern IntPtr SDL_GetGamepads(out int count);
+    [DllImport(Dll, CallingConvention=CallingConvention.Cdecl)] static extern IntPtr SDL_GetGamepadPathForID(uint id);
+    [DllImport(Dll, CallingConvention=CallingConvention.Cdecl)] static extern IntPtr SDL_GetGamepadNameForID(uint id);
+    [DllImport(Dll, CallingConvention=CallingConvention.Cdecl)] static extern void SDL_free(IntPtr memory);
+    static string Utf8(IntPtr text) {
+        if (text == IntPtr.Zero) return "";
+        int length = 0; while (Marshal.ReadByte(text, length) != 0) length++;
+        byte[] bytes = new byte[length]; Marshal.Copy(text, bytes, 0, length);
+        return Encoding.UTF8.GetString(bytes);
+    }
+    // One "name<TAB>path" line per gamepad, in SDL's order.
+    public static string[] List() {
+        if (!SDL_Init(0x2000)) return new string[0];   // SDL_INIT_GAMEPAD
+        try {
+            int count; IntPtr ids = SDL_GetGamepads(out count);
+            string[] pads = new string[ids == IntPtr.Zero ? 0 : count];
+            for (int i = 0; i < pads.Length; i++) {
+                uint id = (uint)Marshal.ReadInt32(ids, 4 * i);
+                pads[i] = Utf8(SDL_GetGamepadNameForID(id)) + "\t" + Utf8(SDL_GetGamepadPathForID(id));
+            }
+            SDL_free(ids);
+            return pads;
+        } finally { SDL_Quit(); }
+    }
+}
+"@
+$pads=@([XcxCoopSdl]::List() | ForEach-Object { $parts=$_.Split("`t"); [pscustomobject]@{name=$parts[0];path=$parts[1]} })
+Write-Host 'Controllers:'
+foreach ($pad in $pads) { Write-Host "  $($pad.name)  ($($pad.path))" }
+foreach ($given in $HostPad,$GuestPad) {
+    if ($given -and -not ($pads | Where-Object { $_.path -eq $given })) { throw "No connected controller has the device path '$given'." }
+}
+if (!$HostPad) {
+    $first=@($pads | Where-Object { $_.path -ne $GuestPad -and $_.path -like 'XInput#*' }) + @($pads | Where-Object { $_.path -ne $GuestPad })
+    if ($first.Count) { $HostPad=$first[0].path }
+}
+if (!$GuestPad) {
+    $other=@($pads | Where-Object { $_.path -ne $HostPad })
+    if ($other.Count) { $GuestPad=$other[0].path }
+}
+if ($HostPad -and $HostPad -eq $GuestPad) { throw 'The host and the guest need two different controllers.' }
+if (!$HostPad -or !$GuestPad) {
+    if (!$NoControllerCheck -and !$PrepareOnly) { throw "Connect two controllers before starting ($($pads.Count) connected), or pass -NoControllerCheck." }
+    if (!$HostPad) { $HostPad='XInput#0' }
+    if (!$GuestPad) { $GuestPad=if ($HostPad -eq 'XInput#1') {'XInput#0'} else {'XInput#1'} }
+}
+Write-Host "host: $HostPad"
+Write-Host "guest: $GuestPad"
+# ---- the settings of each game; the two find each other by a session number made new for every start
+$tokenBytes=New-Object byte[] 8; $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
+try { $rng.GetBytes($tokenBytes) } finally { $rng.Dispose() }
+$token=([BitConverter]::ToUInt64($tokenBytes,0)).ToString('x16'); if ($token -eq '0000000000000000') { $token='0000000000000001' }
+$stamp=Get-Date -Format 'yyyyMMdd-HHmmss'
+$connect=Join-Path $logs "$stamp-connect.txt"   # the games stay single-player until this file exists
+$roles=@()
+foreach ($role in 'host','guest') {
+    $run=Join-Path $CoopDir $role
+    $device=if ($role -eq 'host') {$HostPad} else {$GuestPad}
+    # An Xbox pad keeps the mod's fixed Xbox layout; any other pad takes its layout from its own button labels.
+    $layout=if ($device -like 'XInput#*') {'xbox'} else {'auto'}
+    $enemies=if ($role -eq 'host') {'spawn'} else {'receive'}
+    $bootLine=''
+    if ($AutoBegin) {
+        $bootInput=Join-Path $logs "$role-boot-input.txt"
+        '900 A 10' | Set-Content -LiteralPath $bootInput
+        $bootLine="input_script = $bootInput"
+    }
+    @"
+# Written by tools\coop\play_coop.ps1 at every start; changes made here are lost.
+window_size = $size
+fullscreen = 0
+output_res = $size
+render_scale = 100
+fps_limit = 30
+pause_in_background = 0
+pad_device = $device
+pad_layout = $layout
+$bootLine
+coop_mode = off
+coop_encounter = 0
+coop_encounter_apply = none
+coop_enemy_death_observe = 0
+native_session = $role
+native_players = play
+native_remote_slot = last
+native_session_id = $token
+native_session_close_ms = 0
+native_enemies = $enemies
+native_combat = living
+native_actions = basic
+native_enemy_actions = reserved
+native_enemy_damage = living
+native_status_tombstones = 1
+cheats = 0
+native_admission = passthrough
+native_action_sender = original
+native_world_observe = 1
+native_world_follow = 1
+native_world_spectator = 1
+native_natural_enemies = share
+native_spawn_observe = 1
+native_gimmick_share = original
+"@ | Set-Content -LiteralPath (Join-Path $run 'xcx.ini')
+    $roles+=@{role=$role;run=$run;executable=(Join-Path $run 'xcx.exe');log=(Join-Path $logs "$stamp-$role.log");ready=$false;pending='';done=$false;
+        arguments=@('--profile',('"'+(Join-Path $saves $role)+'"'),'--exefs',('"'+(Join-Path $Game 'exefs')+'"'),'--romfs',('"'+(Join-Path $Game 'romfs')+'"'))}
+}
+if ($PrepareOnly) { Write-Output "Prepared in ${CoopDir}: $size per game, saves\host and saves\guest. Nothing started."; exit 0 }
+
+# Each game's settings come from its own xcx.ini; the one variable both read is the Begin file. The XCX_* variables of
+# this shell are dropped for the games only.
+$keep=@{}; Get-ChildItem Env:XCX_* | ForEach-Object { $keep[$_.Name]=$_.Value; Remove-Item -LiteralPath ('Env:'+$_.Name) }
+$env:XCX_OPENING_CONNECT_FILE=$connect
+try {
+    $placeArguments=@('-NoProfile','-ExecutionPolicy','Bypass','-File',('"'+(Join-Path $PSScriptRoot 'place_split_screen.ps1')+'"'),'-WaitSeconds','600','-HoldSeconds','40')
+    if (-not $SplitScreen) { $placeArguments+='-Windowed' }
+    Start-Process -FilePath 'powershell.exe' -WindowStyle Minimized -ArgumentList $placeArguments | Out-Null
+    foreach ($r in $roles) {
+        $r.process=Start-Process -FilePath $r.executable -ArgumentList $r.arguments -WorkingDirectory $r.run -WindowStyle Normal -PassThru `
+            -RedirectStandardError $r.log -RedirectStandardOutput ($r.log -replace '\.log$','-stdout.log')
+        $null=$r.process.Handle
+        $r.reader=New-Object IO.StreamReader([IO.File]::Open($r.log,'Open','Read','ReadWrite'))
+    }
+} finally {
+    Remove-Item Env:XCX_OPENING_CONNECT_FILE -ErrorAction SilentlyContinue
+    foreach ($name in $keep.Keys) { Set-Item -LiteralPath ('Env:'+$name) -Value $keep[$name] }
+}
+$where=if ($SplitScreen) { @('top half','bottom half') } else { @('left window','right window') }
+Write-Host "HOST ($($where[0])): $HostPad. GUEST ($($where[1])): $GuestPad."
+Write-Host 'Load your save on each. When both players are in the world, press "Begin Split-Screen Co-op".'
+Write-Host "Each game saves into its own copy ($saves). Your own save is not used."
+Write-Host 'Close BOTH game windows when finished.'
+
+# Each game reports in its log when its player stands in the world ("opening offline: role N ready 1").
+function Test-BothReady {
+    foreach ($r in $roles) {
+        $lines=($r.pending + $r.reader.ReadToEnd()).Split([char]10)
+        $r.pending=$lines[-1]
+        for ($line=0;$line -lt $lines.Length-1;$line++) { if ($lines[$line] -match 'opening offline: role [12] ready ([01]) ') { $r.ready=$Matches[1] -eq '1' } }
+    }
+    return @($roles | Where-Object { !$_.ready -or $_.process.HasExited }).Count -eq 0
+}
+function Start-Coop {
+    if (Test-Path -LiteralPath $connect) { return $true }
+    try { New-Item -ItemType File -Path $connect -ErrorAction Stop | Out-Null; Write-Host 'Co-op begins.'; return $true }
+    catch { Write-Warning $_.Exception.Message; return $false }
+}
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$form=New-Object System.Windows.Forms.Form
+$form.Text='XCX Co-op'
+$form.ClientSize=New-Object System.Drawing.Size(310,86)
+$form.FormBorderStyle='FixedDialog'; $form.ControlBox=$false; $form.TopMost=$true; $form.StartPosition='CenterScreen'
+$status=New-Object System.Windows.Forms.Label
+$status.SetBounds(12,10,286,22); $status.TextAlign='MiddleCenter'; $status.Text='Waiting for both players to enter the world.'
+$begin=New-Object System.Windows.Forms.Button
+$begin.Text='Begin Split-Screen Co-op'; $begin.SetBounds(30,38,250,36); $begin.Enabled=$false
+$form.Controls.Add($status); $form.Controls.Add($begin)
+$begin.Add_Click({ $begin.Enabled=$false; if ((Test-BothReady) -and (Start-Coop)) { $form.Hide() } else { $status.Text='Not ready yet.' } })
+if (-not $AutoBegin) { $form.Show() }
+$begun=$false; $failed=$false
+while (@($roles | Where-Object { !$_.done }).Count) {
+    if ($AutoBegin) { if (-not $begun -and (Test-BothReady)) { $begun=Start-Coop } }
+    elseif ($form.Visible) {
+        $begin.Enabled=Test-BothReady
+        $status.Text=if ($begin.Enabled) {'Both players are ready.'} elseif (@($roles | Where-Object { $_.process.HasExited }).Count) {'A game closed before co-op started.'} else {'Waiting for both players to enter the world.'}
+        [void][XcxCoop.Native]::RaiseWithoutFocus($form.Handle)
+        [System.Windows.Forms.Application]::DoEvents()
+    }
+    foreach ($r in $roles) {
+        if ($r.done) { continue }; $r.process.Refresh()
+        if ($r.process.HasExited) { $r.done=$true; Write-Host "$($r.role) closed (exit code $($r.process.ExitCode))"; if ($r.process.ExitCode -ne 0) { $failed=$true } }
+    }
+    Start-Sleep -Milliseconds 100
+}
+$form.Dispose()
+foreach ($r in $roles) { $r.reader.Dispose() }
+# Keep the ten newest sessions' logs.
+Get-ChildItem -LiteralPath $logs -Filter '*-host.log' | Sort-Object Name -Descending | Select-Object -Skip 10 | ForEach-Object {
+    $prefix=$_.Name -replace '-host\.log$',''; Get-ChildItem -LiteralPath $logs -Filter "$prefix-*" | Remove-Item -Force -Confirm:$false }
+if ($failed) { Write-Host "A game closed with an error. Its log is in $logs"; exit 1 }

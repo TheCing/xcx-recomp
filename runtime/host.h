@@ -22,6 +22,10 @@ void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));   // "[
 void rt_logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void rt_vlogf(const char *fmt, va_list ap);
 void rt_log_raw(const char *p, size_t n);
+// Debugging write watch armed at runtime (Windows; main.c): logs up to 24 guest writes into [addr, addr+len) (one
+// 4 KiB page) with the lifted function and guest call chain. Other writes to the page pass after one fault. Only the
+// first call arms it; later calls are ignored.
+void rt_watch_range(uint64_t addr, uint64_t len);
 const char *rt_log_path(void);                  // the log file, NULL when this run writes none
 // The calling thread prefers the fast cores of a hybrid CPU (plat_thread_prefer_fast_cores) unless XCX_FAST_CORES=0.
 // The guest threads, the present thread and the replay thread call it as they start; the shader and pipeline workers
@@ -361,7 +365,13 @@ void rt_dawn_dusk_init(void);                              // after rt_patches_i
 void rt_dawn_dusk_update(void);                            // every present: Dawn and dusk, Night darkness (dawn_dusk.c)
 
 // ---- boot (boot.c, main.c)
-typedef struct { const char *exefs, *romfs, *profile; int boot; double seconds; const char *shot, *gpu; } RtConfig;
+typedef struct {
+    const char *exefs, *romfs, *profile;
+    int boot;
+    double seconds;
+    const char *shot, *gpu;
+    uint64_t stop_at_counter;  // optional shared platform-counter deadline; --seconds remains the fallback
+} RtConfig;
                                                            // romfs: directory with romfs.bin and index.json;
                                                            // frames: --frames N (0 = no limit); shot: --shot
                                                            // PATH; gpu: XCX_GPU
