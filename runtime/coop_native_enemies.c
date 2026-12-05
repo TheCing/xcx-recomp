@@ -1708,7 +1708,7 @@ static void natural_death(Cpu *c){
         natural_retired_ms[natural_dead_next]=0;natural_removal_released[natural_dead_next]=0;
         natural_dead_ids[natural_dead_next]=enemy.id;natural_dead_next=(natural_dead_next+1)%XCX_NATIVE_RETIRED_IDS;
         if(natural_dead_count<XCX_NATIVE_RETIRED_IDS)natural_dead_count++;
-        if(present && record)publish_final(c);
+        if(present && record && !enemy.closing)publish_final(c);
         int32_t hp=0;uint8_t cleanup=0;
         if(present){(void)rd(enemy.actor+0xd6,&cleanup,1);if(field(enemy.actor,0x200)==enemy.battle)(void)rd(enemy.battle+0x250,&hp,4);}
         rt_log("native enemy: NATURAL ENEMY %s slot %u id %llx handle %x actor %llx present %d registered %d HP %d cleanup %02x; original %s and cleanup continue (deaths %u)",
@@ -1853,6 +1853,78 @@ static int close_enemy(Cpu *c) {
     enemy.object=enemy.control=0;enemy.pinned=0;enemy.retired=1;
     rt_log("native enemy: actor generation retired; type4 unregistered and retained owner released");return 1;
 }
+/* The end of a session for a slot that shares a natural enemy.
+
+   close_enemy() above was written for the scripted test enemy, which has no
+   child actors: retirement_shape() holds the close for any enemy that has
+   one, and every natural enemy has (16 indexed child handles at actor+0x180
+   and one more at actor+0x1c0; the retiring line below names what a slot's
+   children are). With natural sharing the host's close therefore never
+   finished.
+
+   The children need no special care. The control-identity retirement that
+   close_enemy() requests (main+0x461210 -> main+0x45f660) does nothing but
+   call the game's actor retirement main+0x1ef7e0 for each holder, and
+   main+0x1ef7e0 is the retirement of an actor together with its children: it
+   marks the actor and its linked children (main+0x1ef750, actor+0xd4 bit 17),
+   then calls itself for each indexed child and clears the child's parent
+   handle (+0x134) and the table entry. It is what the game runs when an
+   enemy despawns, and what this file already requests for a shared natural
+   enemy that gives its slot to a nearer one (controller_one, "releasing").
+
+   So a natural slot closes like that swap: one main+0x1ef7e0 for the enemy,
+   then natural_death() waits for the game's own cleanup (the actor's
+   generation ends and its network component unregisters the type-4 object,
+   main+0xbae8b0) and releases the retained owner. The enemy leaves this
+   game's world; the world rebuild after the session (coop_native_session.c
+   after_session) places it again as an ordinary local enemy.
+
+   If the actor is gone and the object is still registered ten seconds later,
+   the object is unregistered the way close_enemy() does it. Returns 1 when
+   the slot holds nothing. */
+enum { NATURAL_CLOSE_UNREGISTER_MS=10000 };
+static unsigned natural_close_reports;
+static int close_natural(Cpu *c) {
+    if(!enemy.attempted)return 1;
+    if(!enemy.pinned)return enemy.fault!=0;   /* a refused adoption that retained nothing */
+    int present=resolve(enemy.handle)==enemy.actor;
+    if(!enemy.dying && !enemy.release_requested && present && byte_is(enemy.actor,0xb4,5) &&
+       field(enemy.actor,0x1c8)==enemy.object && field(enemy.actor,0x1d0)==enemy.control) {
+        if(natural_close_reports<4) {
+            natural_close_reports++;
+            char text[400];int n=0;text[0]=0;uint32_t children[17]={0};unsigned count=0;
+            (void)rd(enemy.actor+0x180,children,sizeof children);
+            for(unsigned i=0;i<17;i++) {
+                if(!(children[i]&0x8007ffffu))continue;
+                count++;
+                uint64_t child=resolve(children[i]);uint8_t type=0;uint64_t vtable=field(child,0);
+                if(child)(void)rd(child+0xb4,&type,1);
+                if(n>=0 && (size_t)n<sizeof text-60)
+                    n+=snprintf(text+n,sizeof text-(size_t)n," [%u] %08x type %u class main+0x%llx parent %08x",i,children[i],type,
+                        (unsigned long long)(vtable>=MOD_MAIN_BASE?vtable-MOD_MAIN_BASE:0),child?word(child,0x134):0u);
+            }
+            rt_log("native enemy: close: slot %u id %llx handle %x retires with %u child actors:%s",
+                xcx_native_enemy_slot(),(unsigned long long)enemy.id,enemy.handle,count,text);
+        }
+        (void)call1(c,MAIN(0x1ef7e0),enemy.actor);
+        enemy.release_requested=1;
+    }
+    natural_death(c);
+    if(!enemy.attempted)return 1;
+    uint64_t now=plat_now_ms();
+    if(enemy.dying && now-enemy.dying>=NATURAL_CLOSE_UNREGISTER_MS && resolve(enemy.handle)!=enemy.actor && generation_gone() &&
+       pointer(enemy.object) && field(enemy.object,0)==MAIN(0x1c557f8) && field(enemy.object,0x10)==enemy.control &&
+       (field(enemy.object,0x38) || field(enemy.object,0x40)) && !enemy.retiring) {
+        enemy.retiring=1;   /* once */
+        (void)call1(c,MAIN(0x43b0f0),enemy.object);
+        (void)call1(c,MAIN(0xbae8b0),enemy.object);
+        rt_log("native enemy: close: slot %u id %llx: actor gone, type4 object still registered after %llu ms; unregistered here (record %llx control %llx)",
+            xcx_native_enemy_slot(),(unsigned long long)enemy.id,(unsigned long long)(now-enemy.dying),
+            (unsigned long long)field(enemy.object,0x38),(unsigned long long)field(enemy.object,0x40));
+        natural_death(c);
+    }
+    return !enemy.attempted;
+}
 void xcx_native_enemies_register(void) {
     const char *mode=cfg_get("XCX_NATIVE_ENEMIES");enemy.enabled=mode && !strcmp(mode,"spawn");
     for(unsigned s=0;s<XCX_NATIVE_ENEMY_SLOTS;s++)enemies[s].enabled=s<xcx_native_enemy_slots()?enemy.enabled:0;
@@ -1864,7 +1936,8 @@ static int controller_one(Cpu *c,uint64_t controller,unsigned role,int ready,int
     if(!enemy.enabled || role!=1 || enemy.retired)return 1;
     if(atomic_flag_test_and_set_explicit(&busy,memory_order_acquire))return 0;
     int quiet=0;if(closing)enemy.closing=1;
-    if(enemy.fault)goto done;
+    /* A quarantined natural slot still gives its enemy back at the close. */
+    if(enemy.fault && !(enemy.closing && enemy.initialized && xcx_native_enemy_slot_natural()))goto done;
     if(!enemy.initialized) {
         if(enemy.closing){quiet=1;goto done;}
         uint64_t actor;uint32_t handle,map;XcxCoopAreaSnapshot area={0};
@@ -1881,6 +1954,10 @@ static int controller_one(Cpu *c,uint64_t controller,unsigned role,int ready,int
         if(!pointer(enemy.interface_control) || !world(c)){(void)wait_gate("initial world/session owner");goto done;}
         enemy.initialized=1;
     }
+    /* A closing slot that shares nothing holds nothing: it is quiet whatever
+       the world does while the rest of the session closes (the players'
+       detach changes the master, which used to quarantine every empty slot). */
+    if(enemy.closing && !enemy.attempted){quiet=1;goto done;}
     if(controller!=enemy.controller || !world(c)){
         if(world_reset(c,controller))goto done;
         /* Relaxed: a reset first tears the old world down while slot0 still
@@ -1898,7 +1975,7 @@ static int controller_one(Cpu *c,uint64_t controller,unsigned role,int ready,int
     }
     world_wait_ms=0;
     if(!enemy.closing && (enemy.dying || natural_dead())){natural_death(c);goto done;}
-    if(enemy.closing){quiet=close_enemy(c);goto done;}
+    if(enemy.closing){quiet=xcx_native_enemy_slot_natural()?close_natural(c):close_enemy(c);goto done;}
     uint64_t now=plat_now_ms();
     /* Natural placements turned away before the session was up: the native
        spawner does not retry them, so retry each through its own f_383e40. */

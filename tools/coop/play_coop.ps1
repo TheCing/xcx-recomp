@@ -6,7 +6,7 @@
 #
 #   powershell -ExecutionPolicy Bypass -File tools\coop\play_coop.ps1 -Game <game folder> [-Exe <xcx.exe>]
 #       [-CoopDir <folder>] [-SaveFrom <profile folder>] [-HostPad <device>] [-GuestPad <device>] [-PrepareOnly]
-#       [-SplitScreen] [-NoControllerCheck] [-AutoBegin] [-Online host|guest [-Peer <address>] [-Password <text>] [-Port <n>]]
+#       [-SplitScreen] [-NoControllerCheck] [-AutoBegin] [-Online host|guest [-Peer <address>] [-Password <text>] [-Port <n>] [-Link dtls|cng]]
 #
 # -Game          the game folder the installer made (exefs, romfs and the shader caches are read from it; nothing in it
 #                is written)
@@ -28,6 +28,9 @@
 #                session number both come from it, so the two computers need nothing else in common. The key reaches
 #                the game through its environment only and is never written to a file.
 # -Port          the host's UDP port (default 27880); the host's firewall must let it in
+# -Link          dtls (default: DTLS 1.2 with EC J-PAKE through Mbed TLS; nobody can test password guesses offline,
+#                not even someone answering in the host's place) or cng (the mod's first link, for a build without
+#                Mbed TLS). Both computers must use the same.
 # -AutoBegin     unattended test: each game confirms its title screen by itself and co-op begins as soon as both
 #                players stand in the world
 #
@@ -42,7 +45,7 @@
 # both players stand in the world, "Begin Split-Screen Co-op" in the small window connects them.
 param([Parameter(Mandatory=$true)][string]$Game,[string]$Exe='',[string]$CoopDir='',[string]$SaveFrom='',[string]$HostPad='',[string]$GuestPad='',
       [switch]$PrepareOnly,[switch]$SplitScreen,[switch]$NoControllerCheck,[switch]$AutoBegin,
-      [ValidateSet('host','guest')][string]$Online='',[string]$Peer='',[string]$Password='',[ValidateRange(1,65535)][int]$Port=27880)
+      [ValidateSet('host','guest')][string]$Online='',[string]$Peer='',[string]$Password='',[ValidateRange(1,65535)][int]$Port=27880,[ValidateSet('dtls','cng')][string]$Link='dtls')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $Game=(Resolve-Path -LiteralPath $Game).Path
@@ -244,7 +247,7 @@ foreach ($role in $here) {
     $run=Join-Path $CoopDir $role
     $netLines=''
     if ($Online) {
-        $netLines="native_net = online`r`nnative_net_link = cng`r`nnative_net_control = $control"
+        $netLines="native_net = online`r`nnative_net_link = $Link`r`nnative_net_control = $control"
         if ($role -eq 'host') { $netLines+="`r`nnative_net_bind = 0.0.0.0:$Port" } else { $netLines+="`r`nnative_net_peer = $peerEndpoint" }
     }
     $device=if ($role -eq 'host') {$HostPad} else {$GuestPad}
@@ -338,8 +341,15 @@ function Test-BothReady {
         $r.pending=$lines[-1]
         for ($line=0;$line -lt $lines.Length-1;$line++) {
             if ($lines[$line] -match 'opening offline: role [12] ready ([01]) ') { $r.ready=$Matches[1] -eq '1' }
-            elseif ($lines[$line] -match 'online: (state \w+|contact \w+|no answer)') { $script:link=$Matches[1] }
-            elseif ($lines[$line] -match 'TWO-PEER INITIALIZATION COMPLETE') { $script:link='joined' }
+            elseif ($lines[$line] -match 'online: (state \w+|contact \w+|no answer)') { $script:linkState=$Matches[1] }
+            elseif ($lines[$line] -match 'TWO-PEER INITIALIZATION COMPLETE') { $script:linkState='joined' }
+            # A session ends (the player's End, the other game closing, or 30 s of silence); the game rebuilds its
+            # own party and world, then starts another session unless the player ended it (coop_native_session.c,
+            # after_session).
+            elseif ($lines[$line] -match 'native session: closing: (.+)$') { $script:linkState="ended ($($Matches[1].Trim()))" }
+            elseif ($lines[$line] -match 'online: offline after the player') { $script:linkState='offline' }
+            elseif ($lines[$line] -match 'a new session can start') { $script:linkState='starting again' }
+            elseif ($lines[$line] -match 'cannot start another session') { $script:linkState='ended; restart the game to play together again' }
         }
     }
     return @($roles | Where-Object { !$_.ready -or $_.process.HasExited }).Count -eq 0
@@ -365,11 +375,18 @@ $begin.Add_Click({
     if ((Test-BothReady) -and (Start-Coop)) { if ($Online) { $script:begun=$true; $begin.Visible=$false; $disconnect.Visible=$true } else { $form.Hide() } }
     else { $status.Text='Not ready yet.' } })
 if (-not $AutoBegin) { $form.Show() }
-$begun=$false; $failed=$false; $link=''
+$begun=$false; $failed=$false; $linkState=''
 $disconnect=New-Object System.Windows.Forms.Button
 $disconnect.Text='End Online Co-op'; $disconnect.SetBounds(30,38,250,36); $disconnect.Visible=$false
 $form.Controls.Add($disconnect)
-$disconnect.Add_Click({ $disconnect.Enabled=$false; Set-Content -LiteralPath $control -Value 'disconnect=1'; $status.Text='Ending online co-op.' })
+# End writes "disconnect=1" to the control file: the game ends the session and stays offline. Connect Again empties
+# the file, and the game starts another session (the host listens, the guest calls again).
+$disconnect.Add_Click({
+    if ($disconnect.Text -eq 'End Online Co-op') {
+        Set-Content -LiteralPath $control -Value 'disconnect=1'; $disconnect.Text='Connect Again'
+    } else {
+        Set-Content -LiteralPath $control -Value ''; $disconnect.Text='End Online Co-op'; $script:linkState='starting again'
+    } })
 if ($Online) {
     $begin.Text='Begin Online Co-op'
     $status.Text='Waiting for your player to enter the world.'
@@ -378,7 +395,7 @@ while (@($roles | Where-Object { !$_.done }).Count) {
     if ($AutoBegin) { if (-not $begun -and (Test-BothReady)) { $begun=Start-Coop } }
     elseif ($form.Visible -and $begun) {
         [void](Test-BothReady)   # reads the link's state from the log
-        if ($disconnect.Enabled) { $status.Text=if ($link) {"Link: $link"} else {'Calling...'} }
+        $status.Text=if ($linkState) {"Link: $linkState"} elseif ($Online -eq 'host') {'Waiting for the guest...'} else {'Calling the host...'}
         [void][XcxCoop.Native]::RaiseWithoutFocus($form.Handle)
         [System.Windows.Forms.Application]::DoEvents()
     }

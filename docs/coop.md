@@ -96,8 +96,10 @@ The mod is the 0.1.22 tree plus additions. Master is 401 commits past v0.1.22.
 2. **Port to master locally:** branch `coop/m90403-port` off `origin/master`, copy the mod's new files, redo the eight
    shared-file changes by hand on master, build without `--install` into a copy of the game folder. Credit m90403 in
    the commit and `THIRD_PARTY_NOTICES.md` (the mod is MIT).
-3. **Two PCs over Tailscale:** works (the launcher's online mode below). Next: the DTLS link (Mbed TLS, so a fake host cannot test password guesses),
-   rejoining a session, and a way to meet without a VPN (rendezvous or relay).
+3. **Two PCs over Tailscale:** works (the launcher's online mode below), with the DTLS link and rejoining. Next: an
+   orderly close on the guest (it ends through the "kept until the process ends" fallback and keeps a few retained
+   references per session), closing during a battle, in a Skell or in an interior, and a way to meet without a VPN
+   (rendezvous or relay).
 
 ## Playing online
 
@@ -118,8 +120,21 @@ On the guest's computer, with the host's Tailscale address (`tailscale ip -4` on
   Windows asks the first time whether `xcx.exe` may accept connections. Over Tailscale nothing needs forwarding.
 - Each player loads a save and presses Begin Online Co-op once in the world. The small window then shows the link's
   state, and End Online Co-op ends the session (each game goes on single-player).
-- The link is the mod's first one (`native_net_link = cng`: P-256 ECDH and AES-256-GCM through Windows CNG); this
-  build has no Mbed TLS. Anyone who can answer the guest's call can test password guesses offline, so keep the
-  password long; on Tailscale only the tailnet's own machines can reach the game at all.
+- The link is DTLS 1.2 with EC J-PAKE through Mbed TLS (`deps/mbedtls`, `native_net_link = dtls`): a password-
+  authenticated exchange, so neither a recorded handshake nor someone answering in the host's place can test password
+  guesses offline. `-Link cng` selects the mod's first link (P-256 ECDH and AES-256-GCM through Windows CNG) for a
+  build without Mbed TLS, where whoever answers the guest's call can test guesses offline. Both computers must use
+  the same link.
+- Ending and joining again. End Online Co-op ends the session on both games; each rebuilds its own party and world
+  and plays on single-player. Connect Again in the same window starts another session in the same two games (the host
+  listens, the guest calls; `coop_native_session.c` after_session puts the co-op modules back as they were before the
+  first session, `runtime/session_state.c`). When the other game closes or the connection is gone for 30 seconds the
+  session ends the same way, and the game is ready for the next one at once: a guest that restarts its game joins the
+  host that kept running.
+- At the close the host gives every shared enemy back to the game with the game's own retirement of an actor and its
+  children (main+0x1ef7e0; `coop_native_enemies.c` close_natural). The enemies vanish for the 3 s until the world
+  rebuild places them again.
 - Checked on one PC (host and guest over 127.0.0.1), then between two PCs on one tailnet: the link connected, both
   games completed the two-player join, and in about 17,000 datagrams at a 35 ms round trip nothing was lost or forged.
+  DTLS and rejoining were checked on one PC: three sessions in a row in the same two games (End, then Connect Again,
+  twice), and a guest that closed its game and started again joining the host that kept running.
