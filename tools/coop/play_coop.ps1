@@ -6,7 +6,7 @@
 #
 #   powershell -ExecutionPolicy Bypass -File tools\coop\play_coop.ps1 -Game <game folder> [-Exe <xcx.exe>]
 #       [-CoopDir <folder>] [-SaveFrom <profile folder>] [-HostPad <device>] [-GuestPad <device>] [-PrepareOnly]
-#       [-SplitScreen] [-NoControllerCheck] [-AutoBegin]
+#       [-SplitScreen] [-NoControllerCheck] [-AutoBegin] [-Online host|guest [-Peer <address>] [-Password <text>] [-Port <n>]]
 #
 # -Game          the game folder the installer made (exefs, romfs and the shader caches are read from it; nothing in it
 #                is written)
@@ -20,6 +20,14 @@
 # -HostPad, -GuestPad  the controller of each game, as the device path the launcher lists at start (pad_device in
 #                xcx.ini); default: an Xbox controller for the host if one is connected, the next controller for the guest
 # -NoControllerCheck  start although fewer than two controllers answer
+# -Online        online co-op: only this computer's game starts, as the host or the guest, and it talks to the other
+#                computer's game over UDP (Tailscale, a LAN, or a forwarded port). Both players use the same -Password.
+# -Peer          the guest's way to the host: the host's address (a Tailscale IP or name, a LAN address), optionally
+#                with :port. The host gives none.
+# -Password      the password both players agreed on; asked for (not shown) when not given. The game's key and the
+#                session number both come from it, so the two computers need nothing else in common. The key reaches
+#                the game through its environment only and is never written to a file.
+# -Port          the host's UDP port (default 27880); the host's firewall must let it in
 # -AutoBegin     unattended test: each game confirms its title screen by itself and co-op begins as soon as both
 #                players stand in the world
 #
@@ -33,7 +41,8 @@
 # Switch Pro and so on). Both games start single-player; when
 # both players stand in the world, "Begin Split-Screen Co-op" in the small window connects them.
 param([Parameter(Mandatory=$true)][string]$Game,[string]$Exe='',[string]$CoopDir='',[string]$SaveFrom='',[string]$HostPad='',[string]$GuestPad='',
-      [switch]$PrepareOnly,[switch]$SplitScreen,[switch]$NoControllerCheck,[switch]$AutoBegin)
+      [switch]$PrepareOnly,[switch]$SplitScreen,[switch]$NoControllerCheck,[switch]$AutoBegin,
+      [ValidateSet('host','guest')][string]$Online='',[string]$Peer='',[string]$Password='',[ValidateRange(1,65535)][int]$Port=27880)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $Game=(Resolve-Path -LiteralPath $Game).Path
@@ -55,10 +64,19 @@ $CoopDir=(Resolve-Path -LiteralPath $CoopDir).Path
 if ($CoopDir -eq $Game -or $CoopDir.StartsWith("$Game\")) { throw '-CoopDir must be outside the game folder.' }
 $logs=Join-Path $CoopDir 'logs'
 New-Item -ItemType Directory -Path $logs -Force | Out-Null
-if (@(Get-Process -Name xcx -ErrorAction SilentlyContinue).Count) { throw 'A game is already open. Close it before starting co-op.' }
+$here=if ($Online) { @($Online) } else { @('host','guest') }   # the roles whose games start on this computer
+if ($Online -eq 'guest' -and !$Peer) { throw '-Online guest needs -Peer: the host''s address.' }
+if ($Online -eq 'host' -and $Peer) { throw '-Peer is for the guest; the host waits for the guest to call.' }
+# Split-screen: no other game may run (two games already need most of the memory). Online: only a game of this
+# role from this folder is in the way, so both roles can be tried on one computer.
+$open=@(Get-Process -Name xcx -ErrorAction SilentlyContinue | Where-Object {
+    if (!$Online) { return $true }
+    $path=$null; try { $path=$_.MainModule.FileName } catch {}
+    $path -and $path.StartsWith((Join-Path $CoopDir $Online)+'\',[StringComparison]::OrdinalIgnoreCase) })
+if ($open.Count) { throw 'A game is already open. Close it before starting co-op.' }
 
 # ---- the run folders: the exe and what lies beside it, from the build; the caches, once, from the game folder
-foreach ($role in 'host','guest') {
+foreach ($role in $here) {
     $run=Join-Path $CoopDir $role
     New-Item -ItemType Directory -Path (Join-Path $run 'build-cache') -Force | Out-Null
     Copy-Item -LiteralPath $Exe -Destination $run -Force
@@ -82,7 +100,7 @@ foreach ($role in 'host','guest') {
 # ---- the saves: copied once from -SaveFrom, never overwritten
 $saves=Join-Path $CoopDir 'saves'
 New-Item -ItemType Directory -Path $saves -Force | Out-Null
-foreach ($role in 'host','guest') {
+foreach ($role in $here) {
     $target=Join-Path $saves $role
     if (Test-Path -LiteralPath $target) { continue }
     if (!(Test-Path -LiteralPath (Join-Path $SaveFrom 'save') -PathType Container)) { throw "'$SaveFrom' has no 'save' folder." }
@@ -103,7 +121,8 @@ public static bool RaiseWithoutFocus(System.IntPtr window) { return SetWindowPos
 '@
 if (-not [XcxCoop.Native]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [void][XcxCoop.Native]::SetProcessDPIAware() }
 $displayWidth=[XcxCoop.Native]::GetSystemMetrics(0); $displayHeight=[XcxCoop.Native]::GetSystemMetrics(1)
-if (-not $SplitScreen) {
+if ($Online) { $size='1280x720' }
+elseif (-not $SplitScreen) {
     # 16:9, narrow enough that two windows with their borders fit side by side
     $windowWidth=([int][Math]::Floor($displayWidth/2)-32) -band (-bnot 15); $windowHeight=[int]($windowWidth*9/16) -band (-bnot 1)
     if ($windowWidth -lt 640) { $windowWidth=640; $windowHeight=360 }
@@ -154,31 +173,80 @@ foreach ($pad in $pads) { Write-Host "  $($pad.name)  ($($pad.path))" }
 foreach ($given in $HostPad,$GuestPad) {
     if ($given -and -not ($pads | Where-Object { $_.path -eq $given })) { throw "No connected controller has the device path '$given'." }
 }
-if (!$HostPad) {
+if ($Online) {
+    # One game here: its controller is the one given for its role, else an Xbox pad, else the first one.
+    $mine=if ($Online -eq 'host') {$HostPad} else {$GuestPad}
+    if (!$mine) { $mine=@(@($pads | Where-Object { $_.path -like 'XInput#*' }) + $pads)[0].path }
+    if (!$mine) {
+        if (!$NoControllerCheck -and !$PrepareOnly) { throw 'Connect a controller before starting, or pass -NoControllerCheck.' }
+        $mine='auto'
+    }
+    if ($Online -eq 'host') { $HostPad=$mine } else { $GuestPad=$mine }
+    Write-Host "${Online}: $mine"
+}
+elseif (!$HostPad) {
     $first=@($pads | Where-Object { $_.path -ne $GuestPad -and $_.path -like 'XInput#*' }) + @($pads | Where-Object { $_.path -ne $GuestPad })
     if ($first.Count) { $HostPad=$first[0].path }
 }
-if (!$GuestPad) {
+if (!$Online -and !$GuestPad) {
     $other=@($pads | Where-Object { $_.path -ne $HostPad })
     if ($other.Count) { $GuestPad=$other[0].path }
 }
-if ($HostPad -and $HostPad -eq $GuestPad) { throw 'The host and the guest need two different controllers.' }
-if (!$HostPad -or !$GuestPad) {
+if (!$Online -and $HostPad -and $HostPad -eq $GuestPad) { throw 'The host and the guest need two different controllers.' }
+if (!$Online -and (!$HostPad -or !$GuestPad)) {
     if (!$NoControllerCheck -and !$PrepareOnly) { throw "Connect two controllers before starting ($($pads.Count) connected), or pass -NoControllerCheck." }
     if (!$HostPad) { $HostPad='XInput#0' }
     if (!$GuestPad) { $GuestPad=if ($HostPad -eq 'XInput#1') {'XInput#0'} else {'XInput#1'} }
 }
-Write-Host "host: $HostPad"
-Write-Host "guest: $GuestPad"
+if (!$Online) { Write-Host "host: $HostPad"; Write-Host "guest: $GuestPad" }
 # ---- the settings of each game; the two find each other by a session number made new for every start
-$tokenBytes=New-Object byte[] 8; $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
-try { $rng.GetBytes($tokenBytes) } finally { $rng.Dispose() }
-$token=([BitConverter]::ToUInt64($tokenBytes,0)).ToString('x16'); if ($token -eq '0000000000000000') { $token='0000000000000001' }
+$netKey=''
+if ($Online -and !$PrepareOnly) {
+    # Online: the session number and the link's key both come from the password, so the two computers agree without
+    # exchanging anything else. PBKDF2-SHA256 with many rounds makes each guess of the password slow to test.
+    if (!$Password) {
+        $secure=Read-Host -AsSecureString 'Co-op password (the same on both computers)'
+        $Password=[Runtime.InteropServices.Marshal]::PtrToStringUni([Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($secure))
+    }
+    if ($Password.Length -lt 8) { throw 'Use a password of at least 8 characters.' }
+    $salt=[Text.Encoding]::UTF8.GetBytes('xcx-recomp co-op online v1')
+    $derive=New-Object Security.Cryptography.Rfc2898DeriveBytes($Password,$salt,600000,[Security.Cryptography.HashAlgorithmName]::SHA256)
+    try { $derived=$derive.GetBytes(40) } finally { $derive.Dispose() }
+    $Password=''
+    $netKey=-join ($derived[0..31] | ForEach-Object { $_.ToString('x2') })
+    $tokenBytes=$derived[32..39]
+    [Array]::Clear($derived,0,$derived.Length)
+} else {
+    $tokenBytes=New-Object byte[] 8; $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($tokenBytes) } finally { $rng.Dispose() }
+}
+$token=([BitConverter]::ToUInt64([byte[]]$tokenBytes,0)).ToString('x16'); if ($token -eq '0000000000000000') { $token='0000000000000001' }
+# Online: the guest calls the host's address; a name (Tailscale's MagicDNS, a LAN name) is looked up here, as the
+# game reads digits only.
+$peerEndpoint=''
+if ($Online -eq 'guest') {
+    $peerHost=$Peer; $peerPort=$Port
+    if ($Peer -match '^(.+):(\d{1,5})$') { $peerHost=$Matches[1]; $peerPort=[int]$Matches[2] }
+    $address=[Net.IPAddress]::None
+    if (![Net.IPAddress]::TryParse($peerHost,[ref]$address) -or $address.AddressFamily -ne 'InterNetwork') {
+        $address=[Net.Dns]::GetHostAddresses($peerHost) | Where-Object { $_.AddressFamily -eq 'InterNetwork' } | Select-Object -First 1
+        if (!$address) { throw "No IPv4 address found for '$peerHost'." }
+    }
+    $peerEndpoint="$($address):$peerPort"
+    Write-Host "The host is called at $peerEndpoint"
+}
 $stamp=Get-Date -Format 'yyyyMMdd-HHmmss'
-$connect=Join-Path $logs "$stamp-connect.txt"   # the games stay single-player until this file exists
+$tag=if ($Online) { "$stamp-$Online" } else { $stamp }
+$connect=Join-Path $logs "$tag-connect.txt"   # the games stay single-player until this file exists
+$control=Join-Path $logs "$tag-control.txt"   # online: "disconnect=1" here ends the session
 $roles=@()
-foreach ($role in 'host','guest') {
+foreach ($role in $here) {
     $run=Join-Path $CoopDir $role
+    $netLines=''
+    if ($Online) {
+        $netLines="native_net = online`r`nnative_net_link = cng`r`nnative_net_control = $control"
+        if ($role -eq 'host') { $netLines+="`r`nnative_net_bind = 0.0.0.0:$Port" } else { $netLines+="`r`nnative_net_peer = $peerEndpoint" }
+    }
     $device=if ($role -eq 'host') {$HostPad} else {$GuestPad}
     # An Xbox pad keeps the mod's fixed Xbox layout; any other pad takes its layout from its own button labels.
     $layout=if ($device -like 'XInput#*') {'xbox'} else {'auto'}
@@ -224,20 +292,24 @@ native_world_spectator = 1
 native_natural_enemies = share
 native_spawn_observe = 1
 native_gimmick_share = original
+$netLines
 "@ | Set-Content -LiteralPath (Join-Path $run 'xcx.ini')
     $roles+=@{role=$role;run=$run;executable=(Join-Path $run 'xcx.exe');log=(Join-Path $logs "$stamp-$role.log");ready=$false;pending='';done=$false;
         arguments=@('--profile',('"'+(Join-Path $saves $role)+'"'),'--exefs',('"'+(Join-Path $Game 'exefs')+'"'),'--romfs',('"'+(Join-Path $Game 'romfs')+'"'))}
 }
-if ($PrepareOnly) { Write-Output "Prepared in ${CoopDir}: $size per game, saves\host and saves\guest. Nothing started."; exit 0 }
+if ($PrepareOnly) { Write-Output "Prepared in ${CoopDir}: $size per game, saves\$($here -join ' and saves\'). Nothing started."; exit 0 }
 
 # Each game's settings come from its own xcx.ini; the one variable both read is the Begin file. The XCX_* variables of
 # this shell are dropped for the games only.
 $keep=@{}; Get-ChildItem Env:XCX_* | ForEach-Object { $keep[$_.Name]=$_.Value; Remove-Item -LiteralPath ('Env:'+$_.Name) }
 $env:XCX_OPENING_CONNECT_FILE=$connect
+if ($netKey) { $env:XCX_NATIVE_NET_KEY=$netKey; $netKey='' }
 try {
+    if (!$Online) {
     $placeArguments=@('-NoProfile','-ExecutionPolicy','Bypass','-File',('"'+(Join-Path $PSScriptRoot 'place_split_screen.ps1')+'"'),'-WaitSeconds','600','-HoldSeconds','40')
     if (-not $SplitScreen) { $placeArguments+='-Windowed' }
     Start-Process -FilePath 'powershell.exe' -WindowStyle Minimized -ArgumentList $placeArguments | Out-Null
+    }
     foreach ($r in $roles) {
         $r.process=Start-Process -FilePath $r.executable -ArgumentList $r.arguments -WorkingDirectory $r.run -WindowStyle Normal -PassThru `
             -RedirectStandardError $r.log -RedirectStandardOutput ($r.log -replace '\.log$','-stdout.log')
@@ -245,21 +317,30 @@ try {
         $r.reader=New-Object IO.StreamReader([IO.File]::Open($r.log,'Open','Read','ReadWrite'))
     }
 } finally {
-    Remove-Item Env:XCX_OPENING_CONNECT_FILE -ErrorAction SilentlyContinue
+    Remove-Item Env:XCX_OPENING_CONNECT_FILE,Env:XCX_NATIVE_NET_KEY -ErrorAction SilentlyContinue
     foreach ($name in $keep.Keys) { Set-Item -LiteralPath ('Env:'+$name) -Value $keep[$name] }
 }
-$where=if ($SplitScreen) { @('top half','bottom half') } else { @('left window','right window') }
-Write-Host "HOST ($($where[0])): $HostPad. GUEST ($($where[1])): $GuestPad."
-Write-Host 'Load your save on each. When both players are in the world, press "Begin Split-Screen Co-op".'
+if ($Online) {
+    Write-Host "Online co-op as the ${Online}. Load your save; when your player is in the world, press ""Begin Online Co-op""."
+    if ($Online -eq 'host') { Write-Host "The guest calls this computer on UDP port $Port. Allow xcx.exe through the firewall if Windows asks." }
+} else {
+    $where=if ($SplitScreen) { @('top half','bottom half') } else { @('left window','right window') }
+    Write-Host "HOST ($($where[0])): $HostPad. GUEST ($($where[1])): $GuestPad."
+    Write-Host 'Load your save on each. When both players are in the world, press "Begin Split-Screen Co-op".'
+}
 Write-Host "Each game saves into its own copy ($saves). Your own save is not used."
-Write-Host 'Close BOTH game windows when finished.'
+Write-Host $(if ($Online) {'Close the game window when finished.'} else {'Close BOTH game windows when finished.'})
 
 # Each game reports in its log when its player stands in the world ("opening offline: role N ready 1").
 function Test-BothReady {
     foreach ($r in $roles) {
         $lines=($r.pending + $r.reader.ReadToEnd()).Split([char]10)
         $r.pending=$lines[-1]
-        for ($line=0;$line -lt $lines.Length-1;$line++) { if ($lines[$line] -match 'opening offline: role [12] ready ([01]) ') { $r.ready=$Matches[1] -eq '1' } }
+        for ($line=0;$line -lt $lines.Length-1;$line++) {
+            if ($lines[$line] -match 'opening offline: role [12] ready ([01]) ') { $r.ready=$Matches[1] -eq '1' }
+            elseif ($lines[$line] -match 'online: (state \w+|contact \w+|no answer)') { $script:link=$Matches[1] }
+            elseif ($lines[$line] -match 'TWO-PEER INITIALIZATION COMPLETE') { $script:link='joined' }
+        }
     }
     return @($roles | Where-Object { !$_.ready -or $_.process.HasExited }).Count -eq 0
 }
@@ -279,14 +360,31 @@ $status.SetBounds(12,10,286,22); $status.TextAlign='MiddleCenter'; $status.Text=
 $begin=New-Object System.Windows.Forms.Button
 $begin.Text='Begin Split-Screen Co-op'; $begin.SetBounds(30,38,250,36); $begin.Enabled=$false
 $form.Controls.Add($status); $form.Controls.Add($begin)
-$begin.Add_Click({ $begin.Enabled=$false; if ((Test-BothReady) -and (Start-Coop)) { $form.Hide() } else { $status.Text='Not ready yet.' } })
+$begin.Add_Click({
+    $begin.Enabled=$false
+    if ((Test-BothReady) -and (Start-Coop)) { if ($Online) { $script:begun=$true; $begin.Visible=$false; $disconnect.Visible=$true } else { $form.Hide() } }
+    else { $status.Text='Not ready yet.' } })
 if (-not $AutoBegin) { $form.Show() }
-$begun=$false; $failed=$false
+$begun=$false; $failed=$false; $link=''
+$disconnect=New-Object System.Windows.Forms.Button
+$disconnect.Text='End Online Co-op'; $disconnect.SetBounds(30,38,250,36); $disconnect.Visible=$false
+$form.Controls.Add($disconnect)
+$disconnect.Add_Click({ $disconnect.Enabled=$false; Set-Content -LiteralPath $control -Value 'disconnect=1'; $status.Text='Ending online co-op.' })
+if ($Online) {
+    $begin.Text='Begin Online Co-op'
+    $status.Text='Waiting for your player to enter the world.'
+}
 while (@($roles | Where-Object { !$_.done }).Count) {
     if ($AutoBegin) { if (-not $begun -and (Test-BothReady)) { $begun=Start-Coop } }
+    elseif ($form.Visible -and $begun) {
+        [void](Test-BothReady)   # reads the link's state from the log
+        if ($disconnect.Enabled) { $status.Text=if ($link) {"Link: $link"} else {'Calling...'} }
+        [void][XcxCoop.Native]::RaiseWithoutFocus($form.Handle)
+        [System.Windows.Forms.Application]::DoEvents()
+    }
     elseif ($form.Visible) {
         $begin.Enabled=Test-BothReady
-        $status.Text=if ($begin.Enabled) {'Both players are ready.'} elseif (@($roles | Where-Object { $_.process.HasExited }).Count) {'A game closed before co-op started.'} else {'Waiting for both players to enter the world.'}
+        $status.Text=if ($begin.Enabled) {if ($Online) {'Ready.'} else {'Both players are ready.'}} elseif (@($roles | Where-Object { $_.process.HasExited }).Count) {'A game closed before co-op started.'} elseif ($Online) {'Waiting for your player to enter the world.'} else {'Waiting for both players to enter the world.'}
         [void][XcxCoop.Native]::RaiseWithoutFocus($form.Handle)
         [System.Windows.Forms.Application]::DoEvents()
     }
@@ -299,6 +397,6 @@ while (@($roles | Where-Object { !$_.done }).Count) {
 $form.Dispose()
 foreach ($r in $roles) { $r.reader.Dispose() }
 # Keep the ten newest sessions' logs.
-Get-ChildItem -LiteralPath $logs -Filter '*-host.log' | Sort-Object Name -Descending | Select-Object -Skip 10 | ForEach-Object {
-    $prefix=$_.Name -replace '-host\.log$',''; Get-ChildItem -LiteralPath $logs -Filter "$prefix-*" | Remove-Item -Force -Confirm:$false }
+$starts=@(Get-ChildItem -LiteralPath $logs -File | Where-Object { $_.Name -match '^(\d{8}-\d{6})-' } | ForEach-Object { $Matches[1] } | Sort-Object -Unique -Descending)
+foreach ($old in ($starts | Select-Object -Skip 10)) { Get-ChildItem -LiteralPath $logs -Filter "$old-*" | Remove-Item -Force -Confirm:$false }
 if ($failed) { Write-Host "A game closed with an error. Its log is in $logs"; exit 1 }

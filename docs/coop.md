@@ -96,5 +96,31 @@ The mod is the 0.1.22 tree plus additions. Master is 401 commits past v0.1.22.
 2. **Port to master locally:** branch `coop/m90403-port` off `origin/master`, copy the mod's new files, redo the eight
    shared-file changes by hand on master, build without `--install` into a copy of the game folder. Credit m90403 in
    the commit and `THIRD_PARTY_NOTICES.md` (the mod is MIT).
-3. **Two PCs, or two windows on one PC each played as its own player:** a launcher that sets `native_net`, the peer
-   and the key; then try a VPN (Tailscale) between two machines before any rendezvous work.
+3. **Two PCs over Tailscale:** the launcher's online mode below works between two games on one PC; the next test is
+   two machines on one tailnet. After that: the DTLS link (Mbed TLS, so a fake host cannot test password guesses),
+   rejoining a session, and a way to meet without a VPN (rendezvous or relay).
+
+## Playing online
+
+`tools/coop/play_coop.ps1 -Online host|guest` starts only this computer's game. Each player needs the co-op build
+(`python tools/dev_build.py --game <game folder> --coop`), a save and one controller. Both use the same password; the
+launcher turns it into the link's key and the session number (PBKDF2-SHA256), passes the key to the game in its
+environment only, and never writes it to a file.
+
+On the host's computer:
+
+    powershell -ExecutionPolicy Bypass -File tools\coop\play_coop.ps1 -Game "<game folder>" -Online host
+
+On the guest's computer, with the host's Tailscale address (`tailscale ip -4` on the host) or its MagicDNS name:
+
+    powershell -ExecutionPolicy Bypass -File tools\coop\play_coop.ps1 -Game "<game folder>" -Online guest -Peer <address>
+
+- The host listens on UDP 27880 (`-Port` changes it on both sides; the guest writes it as `-Peer <address>:<port>`).
+  Windows asks the first time whether `xcx.exe` may accept connections. Over Tailscale nothing needs forwarding.
+- Each player loads a save and presses Begin Online Co-op once in the world. The small window then shows the link's
+  state, and End Online Co-op ends the session (each game goes on single-player).
+- The link is the mod's first one (`native_net_link = cng`: P-256 ECDH and AES-256-GCM through Windows CNG); this
+  build has no Mbed TLS. Anyone who can answer the guest's call can test password guesses offline, so keep the
+  password long; on Tailscale only the tailnet's own machines can reach the game at all.
+- Checked on one PC (host and guest over 127.0.0.1): the link connected, both games completed the two-player join,
+  and nothing was lost or forged. Not yet tried between two computers.
