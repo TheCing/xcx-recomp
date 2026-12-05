@@ -596,7 +596,25 @@ int xcx_native_players_controller(Cpu *c,uint64_t controller,unsigned role,int r
     int quiet=0;
     if(closing)players.closing=1;
     reset_probe_tick(controller);
-    if(players.fault)goto done;
+    /* The close in a changed world. What this module does at a close belongs to the world the session ran
+       in: the detach of the local object from the master's actor, the release of the teammate's party slot
+       (coop_native_player_flow.c, coop_native_player_slot.c). After a world change that the module has not
+       bound to (a fast travel just before the close, or one during it: reset_pending, or a quarantine by the
+       world checks) those actors and that slot are gone, and nothing of it can or need be undone: the
+       original session's own close (main+0x4dd2ec) takes its two player objects with it, and the rebuild
+       after the session (coop_native_session.c after_session: party records from the party list, then the
+       coordinate travel) makes the party. So the module then reports quiet at once and touches nothing; its
+       two references stay. Before, it never reported quiet and the close ran into the 15 s watchdog
+       (coop_native_session.c CLOSE_WATCHDOG_MS), which ends the same way later. */
+    if(players.closing && players.attempted && !players.fault && players.reset_pending)fail("the world changed before the close");
+    if(players.fault) {
+        if(players.closing) {
+            static int told;
+            if(!told){told=1;rt_log("native players: close in a changed world or after a quarantine: nothing of the old world is undone, the player objects are left to the original session's close; quiet");}
+            quiet=1;
+        }
+        goto done;
+    }
     /* V135: the old master can be destroyed without a final update, so also
        notice a different settled master from the controller tick. */
     if(players.attempted && !players.reset_pending && !players.closing && relaxed_world_rebind() && owner(c)) {

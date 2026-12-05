@@ -115,7 +115,9 @@ static unsigned slot_index(const XcxNativePlayerSlotState *s) { return s->index>
    reserving at the same time, had changed). The surroundings check below
    asserts that nothing but this reservation touches the party; with several
    reservations (the other player's slot and one per received companion) the
-   slots the others hold change by design and are left out of it. */
+   slots the others hold change by design and are left out of it.
+   The check no longer compares any other slot's record (surroundings_detail), so the mask is kept for the
+   callers that set it and read by nothing. */
 static _Atomic unsigned claimed_slots;
 void xcx_native_player_slot_claimed(unsigned mask) { atomic_store(&claimed_slots,mask&0xeu); }
 static int same_bytes(const uint8_t *a,const uint8_t *b,size_t n,GuardFailure *f,
@@ -131,17 +133,13 @@ static int surroundings_detail(XcxNativePlayerSlotState *s,const View *v,GuardFa
     if (s->persistent!=v->persistent) return guard_failure(f,"persistent pointer",-1,0x1dc1408,1,s->persistent,v->persistent);
     if (s->master!=v->master) return guard_failure(f,"master pointer",0,0,1,s->master,v->master);
     if (!same_bytes(s->party,v->party,32,f,"persistent party bytes",-1,0x1b5dc)) return 0;
-    /* V345 (user's V344 session native-manual-v344-companions-split-20261125-120453440-33060:
-       after the third fast travel both companions' reservations ended with
-       "backing bytes slot 0 offset 743 expected 0 actual 1" and the guest had
-       no companions for the rest of the session). Slot 0 is this game's own
-       player, whose record changes while it plays (here a byte of its Skell
-       record after a fight); no reservation works on it, and its bytes are
-       no evidence of anything a reservation does. It is left out like the
-       slots other reservations hold. */
-    for (unsigned i=1;i<4;i++) if (i!=K && !(atomic_load(&claimed_slots)&(1u<<i)) &&
-        (!same_bytes(s->backing[i],v->backing[i],0x748,f,"backing bytes",(int)i,0) ||
-         !same_bytes(s->modes[i],v->modes[i],3,f,"mode bytes (primary,secondary,status)",(int)i,0))) return 0;
+    /* The character records and mode bytes of the other party slots are not compared. Up to V465 they had to be
+       byte for byte what they were at the reservation (slot 0 left out since V345, the slots of other
+       reservations since V325). They are the game's while it plays: a fight changes a companion's record (run
+       20261204-234652, host, End Online Co-op a few seconds after a battle: "backing bytes slot 2 offset 7c
+       expected a6 actual a7"), the release was refused here, the remote player was quarantined and the host's
+       close never finished. This reservation reads and writes its own slot only (K), so the others' bytes say
+       nothing about it. The pointers above and the saved party list still have to be the reservation's. */
     /* V441. Until V440 this also required the slot's Skell handle (party +0x10) to be the one seen at the
        reservation. Since V218 the other player's Skell stands in that field while they have one
        (coop_native_skell.c attaches it and retires the displaced companion Skell), so at the end of every

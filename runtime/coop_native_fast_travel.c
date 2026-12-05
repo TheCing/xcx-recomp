@@ -306,6 +306,18 @@ static void location_watch(void){
    travel rebuilds its world at the host's restart point, as at the join.
    after_rebinds < 0: at once (only "no reset in progress" is waited for). */
 static int join_submitted,join_again,join_at_once;static unsigned join_after_rebinds;
+/* Request byte +0x33 of a coordinate travel. A travel with the byte 1, as the original's coordinate warp
+   main+0x130864 writes it, puts the player into its Skell: the guest sat in its Skell after every join, and
+   both players after every session's end, also when they had been on foot (runs of 2026-12-04 and -05: own
+   party entry byte +0x16, 1 on foot and 0 riding, was 1 before the travel and 0 after it; with the byte 0
+   it stayed 1). The original's fast travel main+0x128bc0 leaves the byte 0. So the byte is 1 only when
+   this game's player rides now, or when the caller asks for it (travel_riding, the join to a host that
+   rides: its place is its Skell's, which may be in the air). */
+static int travel_riding;
+static unsigned char travel_byte33(void) {
+    uint8_t on_foot=1;int riding=travel_riding || (plat_mem_read(MAIN(0x1df58d0)+0x16,&on_foot,1) && !on_foot);
+    travel_riding=0;return riding?1:0;
+}
 void xcx_native_fast_travel_join_again(int after_rebinds) {
     join_again=1;join_at_once=after_rebinds<0;join_after_rebinds=after_rebinds<0?0u:(unsigned)after_rebinds;
     if(join_at_once)rt_log("native join: the guest follows a host game over by travelling to the host again (the original coordinate travel, as at the join)");
@@ -337,7 +349,7 @@ static int travel_to_place(Cpu *c,float xyz[3],float yaw) {
     memcpy(request+0x20,&yaw,4);
     memcpy(request+0x24,&yaw,4);
     memcpy(request+0x2c,&area_mode,4);
-    request[0x33]=1;
+    request[0x33]=travel_byte33();
     memset(request+0x40,0xff,4);
     Cpu saved=*c;
 #if defined(__aarch64__)
@@ -358,6 +370,7 @@ static int travel_to_place(Cpu *c,float xyz[3],float yaw) {
 int xcx_native_fast_travel_here(Cpu *c,uint64_t own_actor,const float last[4]) {
     float xyz[3];
     if (!c) return 0;
+    /* on foot or riding stays as it is: travel_byte33 */
     if (!travel_to_actor(c,own_actor,xyz)) {
         /* no actor of this game's player exists (the guest after the original ended the session): the place it
            last stood at */
@@ -392,7 +405,8 @@ void xcx_native_fast_travel_join(Cpu *c,uint64_t host_actor) {
         float yaw=0;
         if (!host_actor || !plat_mem_read(host_actor+0x64,&yaw,sizeof yaw)) return;
         memcpy(xyz,place,sizeof xyz);
-        if (!travel_to_place(c,xyz,yaw)) return;
+        travel_riding=1;   /* the host rides: the guest arrives in its Skell, as before */
+        if (!travel_to_place(c,xyz,yaw)) {travel_riding=0;return;}
     } else if (!travel_to_actor(c,host_actor,xyz)) return;
     join_submitted=1;
     rt_log("native join: guest requested original coordinate travel to host %.2f %.2f %.2f (%s)",xyz[0],xyz[1],xyz[2],
@@ -439,7 +453,22 @@ void xcx_native_fast_travel_tick(Cpu *c,XcxNativeSessionTransport *t,unsigned ro
    asks the original coordinate travel 0x130258 for that place, the travel the join already uses (the world is
    rebuilt there by the original, every party member from its slot record). Nothing else is done: no flag, no
    quest state, no trigger. Without the setting (every launcher a player gets) this function returns at once.
-   The serial must grow; a line whose serial is not above the last one handled is ignored. */
+   The serial must grow; a line whose serial is not above the last one handled is ignored.
+   A line
+       <serial> jump <id>
+   asks the original fast travel 0x128bc0 for that skip-travel id instead (the call the map's fast travel makes;
+   on the host the guest follows it as it follows any fast travel): the way a test reaches an interior. The
+   scene type word (main+0x1f97dbc; 1 is an interior, coop_area_gate.c area_class) is logged when it changes.
+   A line
+       <serial> stuck
+   makes this game's next close behave as if a module never became quiet (xcx_native_test_close_stuck, read by
+   coop_native_session.c rt_coop_native_session_tick), to test the close watchdog.
+   A line
+       <serial> skell <x> <y> <z>
+   is the coordinate travel with request byte +0x33 set (travel_riding), which puts this game's player into its
+   Skell on arrival: the way a test reaches the riding state. */
+static int test_close_stuck;
+int xcx_native_test_close_stuck(void) {return test_close_stuck;}
 #include <stdio.h>
 void xcx_native_test_travel_tick(Cpu *c,unsigned role) {
     static const char *path;static int looked;static uint64_t last_ms;static unsigned long long handled;
@@ -449,19 +478,45 @@ void xcx_native_test_travel_tick(Cpu *c,unsigned role) {
     uint64_t now=plat_now_ms();
     if(now-last_ms<1000)return;
     last_ms=now;
+    {static uint32_t scene=~0u;uint32_t type=0;
+        if(plat_mem_read(MAIN(0x1f97dbc),&type,4) && type!=scene){scene=type;
+            rt_log("native test travel: TEST AID role %u scene type %u after request %llu",role,type,handled);}}
     FILE *file=fopen(path,"rb");if(!file)return;
     char text[4096];size_t n=fread(text,1,sizeof text-1,file);fclose(file);text[n]=0;
-    unsigned long long serial=0,best=0;float xyz[3]={0},yaw=0,pick[4]={0};
+    unsigned long long serial=0,best=0;float xyz[3]={0},yaw=0,pick[4]={0};unsigned jump=0;int skell=0;
     for(char *line=text;line && *line;) {
         char *end=strchr(line,'\n');
-        float a=0,b=0,d=0,w=0;unsigned long long q=0;
+        float a=0,b=0,d=0,w=0;unsigned long long q=0;unsigned id=0;
         int got=sscanf(line,"%llu %f %f %f %f",&q,&a,&b,&d,&w);
-        if(got>=4 && q>handled && q>=best){best=q;pick[0]=a;pick[1]=b;pick[2]=d;pick[3]=got>=5?w:0;}
+        if(got>=4 && q>handled && q>=best){best=q;jump=0;skell=0;pick[0]=a;pick[1]=b;pick[2]=d;pick[3]=got>=5?w:0;}
+        else if(sscanf(line,"%llu skell %f %f %f",&q,&a,&b,&d)==4 && q>handled && q>=best){best=q;jump=0;skell=1;pick[0]=a;pick[1]=b;pick[2]=d;pick[3]=0;}
+        else if(sscanf(line,"%llu jump %u",&q,&id)==2 && id && id<=65535 && q>handled && q>=best){best=q;jump=id;}
+        else if(sscanf(line,"%llu stuc%c",&q,(char[2]){0})==2 && q>handled && !test_close_stuck){test_close_stuck=1;
+            rt_log("native test travel: TEST AID role %u request %llu: the next close is held as if a module never became quiet",role,q);}
         line=end?end+1:NULL;
     }
     if(!best)return;
+    if(jump) {
+        handled=best;
+        Cpu saved=*c;
+#if defined(__aarch64__)
+        uint64_t fpcr=rt_get_fpcr(),fpsr=rt_get_fpsr();
+#else
+        unsigned mxcsr=__builtin_ia32_stmxcsr();
+#endif
+        (void)rt_call(c,MAIN(0x128bc0),2,(uint64_t)jump,(uint64_t)0);
+        *c=saved;
+#if defined(__aarch64__)
+        rt_set_fpcr(fpcr);rt_set_fpsr(fpsr);
+#else
+        __builtin_ia32_ldmxcsr(mxcsr);
+#endif
+        rt_log("native test travel: TEST AID role %u request %llu: original fast travel 0x128bc0 to skip travel id %u requested",role,best,jump);
+        return;
+    }
     serial=best;handled=serial;xyz[0]=pick[0];xyz[1]=pick[1];xyz[2]=pick[2];yaw=pick[3]/57.29578f;
-    int ok=travel_to_place(c,xyz,yaw);
-    rt_log("native test travel: TEST AID role %u request %llu: original coordinate travel 0x130258 to %.2f %.2f %.2f %s",
-        role,serial,xyz[0],xyz[1],xyz[2],ok?"requested":"NOT requested (not in the world, or not a finite place)");
+    travel_riding=skell;
+    int ok=travel_to_place(c,xyz,yaw);travel_riding=0;
+    rt_log("native test travel: TEST AID role %u request %llu: original coordinate travel 0x130258%s to %.2f %.2f %.2f %s",
+        role,serial,skell?" into the Skell":"",xyz[0],xyz[1],xyz[2],ok?"requested":"NOT requested (not in the world, or not a finite place)");
 }

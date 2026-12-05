@@ -7,6 +7,8 @@
    exact ACK history and host identity before the dispatch bracket. */
 void xcx_native_enemy_receive_register(void);
 int xcx_native_enemy_receive_controller(Cpu *,uint64_t controller,unsigned role,int ready,int closing);
+/* After a session, before the modules' state is put back: releases the references the close kept. */
+void xcx_native_enemy_receive_release_kept(Cpu *);
 void xcx_native_enemy_receive_actor(Cpu *,uint64_t actor,float dt);
 int xcx_native_enemy_receive_prepare(uint64_t native_id,uint32_t *map);
 /* Literal first failure from the most recent prepare call, or "none".

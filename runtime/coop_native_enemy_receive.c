@@ -37,6 +37,8 @@ static struct ReceiveSlot {
     uint32_t master_handle,handle,map;uint8_t tracking_index;
     unsigned char *scratch;XcxCoopAreaSnapshot area;
     const char *init_refusal;
+    uint64_t close_requested;   /* close_copy: ms the copy's retirement was requested */
+    uint64_t close_waiting;     /* close_copy: ms since the copy is gone and its object is still registered */
 } receives[XCX_NATIVE_ENEMY_SLOTS];
 #define receive (receives[xcx_native_enemy_slot()])
 static atomic_flag busy=ATOMIC_FLAG_INIT;
@@ -856,7 +858,8 @@ static int component_one(Cpu *c){
     atomic_flag_clear_explicit(&busy,memory_order_release);return 0;
 }
 static void actor_one(Cpu *c,uint64_t actor,float dt){
-    if(!receive.enabled||!receive.initialized||receive.retired||receive.fault||
+    /* A closing slot is close_copy()'s alone: the world it watched goes away with the session. */
+    if(!receive.enabled||!receive.initialized||receive.retired||receive.fault||receive.closing||
        (actor!=receive.master&&actor!=receive.actor)||!isfinite(dt)||dt<=0||
        atomic_flag_test_and_set_explicit(&busy,memory_order_acquire))return;
     if(!world(c)){receive.world_lost=1;fail("actor world/session");goto done;}
@@ -904,10 +907,114 @@ static const char *initialize_refusal(Cpu *c,uint64_t controller,int ready){
 static void engage_one(Cpu *c);
 static void battle_start_one(Cpu *c);
 static void death_relationships(Cpu *c);
+/* The end of a session for a slot that holds a host enemy.
+
+   What a slot holds is one strong reference to the enemy's network object (taken with the original's lock,
+   main+0x1732d30, in post_read_one or claim_native) so that the object outlives our reads of it; the copy's
+   actor, its network component and its place in the original's remote-enemy list are the game's. Until now
+   a closing slot kept the reference ("close held with retained type4 owner pending verified remote
+   retirement") and never reported quiet, so the guest's close could not finish the ordinary way and one
+   reference per shared enemy stayed behind every session.
+
+   The slot now gives the copy back the way a replaced one is given back (controller_one, "host replaced
+   enemy"): the game's own retirement of an actor with its children, main+0x1ef7e0, once, for the actor that
+   still carries this slot's object. When the actor's generation has ended and the object is unregistered,
+   the reference is released (the release half of the lock, sdk+0x5b7970) and the slot holds nothing. The world checks of a living slot are not
+   made: a copy is given back whatever this game's world does meanwhile, and a slot that was quarantined
+   closes the same way. Only the session's own thread may do it. Returns 1 when the slot holds nothing. */
+enum { CLOSE_COPY_WAIT_MS=2000 };
+static unsigned close_copy_reports,close_copy_released,close_copy_kept;
+/* References close_copy() kept because their object was still registered: released after the session is
+   gone (xcx_native_enemy_receive_release_kept). */
+static struct { uint64_t object,control; } kept_owners[256];static unsigned kept_owner_count;
+/* The end of a slot's reference to a host enemy whose copy is gone (close_copy, and the ordinary retirement
+   in controller_one): released now when the object is this slot's pinned one and is out of the property
+   manager (record and its control, +0x38 and +0x40, cleared), as the host does (coop_native_enemies.c
+   natural_death); else remembered for xcx_native_enemy_receive_release_kept. 1 released, 0 kept. Before,
+   the ordinary retirement kept every such reference for good: one object per enemy that died or left. */
+static int owner_release(Cpu *c){
+    uint64_t object=receive.object,control=receive.control;
+    int valid=pointer(control)&&object==control+0x20&&field(control,0)==MAIN(0x1c56aa8)&&field(object,0x10)==control;
+    if(valid&&!field(object,0x38)&&!field(object,0x40)&&c&&c==kern_cpu()&&receive.owner==plat_thread_id()&&
+       rt_dispatch_lookup(SDK(0x5b7970))){(void)call(c,SDK(0x5b7970),1,control,0,0);return 1;}
+    if(valid&&kept_owner_count<sizeof kept_owners/sizeof *kept_owners){
+        kept_owners[kept_owner_count].object=object;kept_owners[kept_owner_count].control=control;kept_owner_count++;}
+    return 0;
+}
+static int close_copy(Cpu *c){
+    if(!receive.pinned)return 1;
+    if(!c||c!=kern_cpu()||!c->thread||!c->tpidr||receive.owner!=plat_thread_id()||receive.tls!=c->tpidr||
+       receive.thread!=(uint64_t)(uintptr_t)c->thread||receive.dispatching)return 0;
+    uint64_t now=plat_now_ms();
+    if(receive.attempted&&receive.handle&&resolve(receive.handle)==receive.actor){
+        if(!receive.close_requested&&byte_is(receive.actor,0xb4,5)&&word(receive.actor,0x130)==receive.handle&&
+           field(receive.actor,0x1c8)==receive.object&&field(receive.actor,0x1d0)==receive.control){
+            receive.close_requested=now?now:1;receive.retiring=1;
+            (void)call(c,MAIN(0x1ef7e0),1,receive.actor,0,0);
+            if(close_copy_reports<4){close_copy_reports++;
+                rt_log("native remote enemy: close: slot %u id %llx copy %llx handle %x: original retirement requested (1ef7e0)",
+                    xcx_native_enemy_slot(),(unsigned long long)receive.id,(unsigned long long)receive.actor,receive.handle);}
+        }else if(!receive.close_requested&&!receive.held){receive.held=1;
+            rt_log("native remote enemy: close held: slot %u id %llx: the actor at handle %x no longer carries this slot's object (type %u holder %llx/%llx, expected %llx/%llx)",
+                xcx_native_enemy_slot(),(unsigned long long)receive.id,receive.handle,(unsigned)(word(receive.actor,0xb4)&0xff),
+                (unsigned long long)field(receive.actor,0x1c8),(unsigned long long)field(receive.actor,0x1d0),
+                (unsigned long long)receive.object,(unsigned long long)receive.control);}
+        return 0;
+    }
+    /* No actor (never created, or its generation has ended): only our reference is left. */
+    if(!pointer(receive.control)||receive.object!=receive.control+0x20||field(receive.control,0)!=MAIN(0x1c56aa8)||
+       field(receive.object,0x10)!=receive.control){
+        if(!receive.held){receive.held=1;rt_log("native remote enemy: close held: slot %u id %llx: the retained object %llx/%llx is not the one pinned",
+            xcx_native_enemy_slot(),(unsigned long long)receive.id,(unsigned long long)receive.object,(unsigned long long)receive.control);}
+        return 0;
+    }
+    /* The reference is released only once the object is out of the property manager (its record and the
+       record's control, +0x38 and +0x40, are cleared by the original's unregistration, as on the host:
+       coop_native_enemies.c natural_death). An object still registered CLOSE_COPY_WAIT_MS after the copy
+       went keeps this reference for the rest of the process, as every closed slot did before: the session's
+       own teardown may still read it. */
+    uint64_t id=receive.id,requested=receive.close_requested;unsigned slot=xcx_native_enemy_slot();
+    int registered=field(receive.object,0x38)||field(receive.object,0x40);
+    if(registered){
+        if(!receive.close_waiting)receive.close_waiting=now?now:1;
+        if(now-receive.close_waiting<CLOSE_COPY_WAIT_MS)return 0;
+    }
+    registered=!owner_release(c);
+    if(registered)close_copy_kept++;else close_copy_released++;
+    if(close_copy_reports<8||(registered&&close_copy_kept<=4)){close_copy_reports++;
+        rt_log("native remote enemy: close: slot %u id %llx: %s; %s (released %u, kept %u)",slot,(unsigned long long)id,
+            requested?"copy gone":"no copy",registered?"object still registered, reference kept, slot free":"reference released, slot holds nothing",
+            close_copy_released,close_copy_kept);}
+    guest_retire(id);
+    unsigned enabled=receive.enabled,combat=receive.combat;unsigned char *scratch=receive.scratch;
+    memset(&receive,0,sizeof receive);receive.enabled=enabled;receive.combat=combat;receive.scratch=scratch;receive.closing=1;
+    xcx_native_enemy_slot_bind_id(0);xcx_native_enemy_wire_reset();
+    return 1;
+}
+/* After the session has been retired and the world rebuilt (coop_native_session.c after_session, on the
+   session's thread, before the modules' state is put back): the references close_copy() kept are released
+   for the objects the original's teardown has unregistered meanwhile. Our reference kept each object's
+   memory valid, so it can be read here; one that is still registered keeps its reference for good. */
+void xcx_native_enemy_receive_release_kept(Cpu *c){
+    unsigned kept=0,released=0;
+    if(!c||c!=kern_cpu()||!rt_dispatch_lookup(SDK(0x5b7970)))return;
+    for(unsigned i=0;i<kept_owner_count;i++){
+        uint64_t object=kept_owners[i].object,control=kept_owners[i].control;
+        if(!object)continue;
+        kept++;kept_owners[i].object=kept_owners[i].control=0;
+        if(!pointer(control)||object!=control+0x20||field(control,0)!=MAIN(0x1c56aa8)||field(object,0x10)!=control||
+           field(object,0x38)||field(object,0x40))continue;
+        (void)call(c,SDK(0x5b7970),1,control,0,0);released++;
+    }
+    kept_owner_count=0;
+    if(kept)rt_log("native remote enemy: after the session: %u of %u kept references released (their objects are unregistered); %u stay",
+        released,kept,kept-released);
+}
 static int controller_one(Cpu *c,uint64_t controller,unsigned role,int ready,int closing){
     if(!receive.enabled||role!=2||receive.retired)return 1;
     if(atomic_flag_test_and_set_explicit(&busy,memory_order_acquire))return 0;
     int quiet=0;if(closing)receive.closing=1;
+    if(receive.closing){quiet=close_copy(c);goto done;}
     if(receive.fault && receive.world_lost && relaxed_receive_rebind(c,controller))goto done;
     if(replace_id && relaxed_receive() && !receive.fault && !receive.closing && receive.initialized &&
        controller==receive.controller && world(c) && !receive.dispatching) {
@@ -924,7 +1031,6 @@ static int controller_one(Cpu *c,uint64_t controller,unsigned role,int ready,int
     }
     if(receive.fault)goto done;
     if(!receive.initialized){
-        if(receive.closing){quiet=1;goto done;}
         receive.init_refusal=initialize_refusal(c,controller,ready);
         if(receive.init_refusal)goto done;
         receive.initialized=1;
@@ -951,21 +1057,14 @@ static int controller_one(Cpu *c,uint64_t controller,unsigned role,int ready,int
             goto done;
         }
         uint64_t id=receive.id,record=field(receive.object,0x38);unsigned slot=xcx_native_enemy_slot();
-        rt_log("native remote enemy: REMOTE NATURAL ENEMY RETIRED slot %u id %llx after %llu ms: copy gone natively%s; type4 record %s; retained owner kept; slot free",
+        int released=owner_release(c);
+        rt_log("native remote enemy: REMOTE NATURAL ENEMY RETIRED slot %u id %llx after %llu ms: copy gone natively%s; type4 record %s; reference %s; slot free",
             slot,(unsigned long long)id,(unsigned long long)(now-receive.dying),receive.dying_retire?" after the retirement request":"",
-            record?"still registered":"removed");
+            record?"still registered":"removed",released?"released":"kept until the session has ended");
         guest_retire(id);
         unsigned enabled=receive.enabled,combat=receive.combat;unsigned char *scratch=receive.scratch;
         memset(&receive,0,sizeof receive);receive.enabled=enabled;receive.combat=combat;receive.scratch=scratch;
         xcx_native_enemy_slot_bind_id(0);xcx_native_enemy_wire_reset();
-        goto done;
-    }
-    if(receive.closing){
-        if(!receive.pinned){quiet=1;goto done;}
-        /* Remote tracking/destruction has not yet been established live.
-           Retain the entire dependency instead of releasing a live actor's
-           owner or forcing its component/role bits. */
-        if(!receive.held){receive.held=1;rt_log("native remote enemy: close held with retained type4 owner pending verified remote retirement");}
         goto done;
     }
     if(ready&&receive.pinned&&!receive.attempted&&prepared(receive.id))create_actor(c);

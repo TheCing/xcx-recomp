@@ -96,10 +96,10 @@ The mod is the 0.1.22 tree plus additions. Master is 401 commits past v0.1.22.
 2. **Port to master locally:** branch `coop/m90403-port` off `origin/master`, copy the mod's new files, redo the eight
    shared-file changes by hand on master, build without `--install` into a copy of the game folder. Credit m90403 in
    the commit and `THIRD_PARTY_NOTICES.md` (the mod is MIT).
-3. **Two PCs over Tailscale:** works (the launcher's online mode below), with the DTLS link and rejoining. Next: an
-   orderly close on the guest (it ends through the "kept until the process ends" fallback and keeps a few retained
-   references per session), closing during a battle, in a Skell or in an interior, and a way to meet without a VPN
-   (rendezvous or relay).
+3. **Two PCs over Tailscale:** works (the launcher's online mode below), with the DTLS link and rejoining; both
+   games close a session the ordinary way, also during a battle, in a Skell, in an interior and right after a
+   world change (see "Ending and joining again"). Next: a session that starts while a player is in an interior
+   (today it waits until both are back in the overworld), and a way to meet without a VPN (rendezvous or relay).
 
 ## Playing online
 
@@ -133,8 +133,70 @@ On the guest's computer, with the host's Tailscale address (`tailscale ip -4` on
   host that kept running.
 - At the close the host gives every shared enemy back to the game with the game's own retirement of an actor and its
   children (main+0x1ef7e0; `coop_native_enemies.c` close_natural). The enemies vanish for the 3 s until the world
-  rebuild places them again.
+  rebuild places them again. The guest gives its copies back the same way (`coop_native_enemy_receive.c` close_copy). The
+  one reference each of its slots holds is released once the object is unregistered: the guest's copies still are
+  registered when their actors are gone, so the slot reports quiet after 2 s and the reference is released after
+  the original's teardown, before the modules' state is put back (xcx_native_enemy_receive_release_kept).
+- The guest's original session has to stay up until the guest's modules are quiet. The original probes a silent
+  peer after 0.5 s (main+0xbea4a0 calls main+0xbeb480) and marks the peer failed when that send is refused; on
+  the guest that ends its session at once. So a closing guest takes the original's packets and drops them
+  (`coop_native_session.c` send_packet) instead of refusing them.
+- A close that is not quiet after 15 s is forced (`coop_native_session.c` rt_coop_native_session_tick,
+  `CLOSE_WATCHDOG_MS`): the original session is closed without the modules, what they still hold stays allocated
+  until the process ends, and the party and world rebuild and the next session follow as usual. It is a safety
+  net: no tested state needs it (the test aid's `stuck` line below forces it).
+- A close after a world change is an ordinary close. When the world has changed under the player modules (a fast
+  travel just before or during the close, or a link that was silent while the other game travelled) they stop for
+  the session ("quarantined: world/session owner changed", "the world changed before the close"). What they
+  held belonged to the world that is gone: the actors and the party slot went with it, the original session's
+  own close takes the two player objects, and the two references the module holds stay allocated. So a
+  stopped module reports quiet to a close (`coop_native_players.c` xcx_native_players_controller,
+  `coop_native_player_flow.c` xcx_native_player_flow_tick, the faulted slot in `coop_native_enemies.c`) and the
+  session ends at once instead of after the 15 s. A world change still loading when the session has ended is
+  waited for before the rebuild (after_session, stage 0).
+- Interiors. A session closes the ordinary way with either player in an interior (End and a lost connection,
+  tested in the BLADE Barracks). There the party is not rebuilt in place ("no in-place travel"): the game
+  rebuilds it at the next world change, when the player leaves. A new session starts only once both players
+  are back in the overworld, as the first one does.
+- The guest's own enemies. Outside a session the guest places its enemies as single-player does; inside one its
+  placements are turned away and the host's copies take their place, as the mod intends
+  (`coop_native_enemies.c` natural_spawn, xcx_native_enemies_guest_joined, set by `coop_native_session.c`
+  rt_coop_native_session_tick from the announced session until its transport closes). No enemy is there twice:
+  every join, the first one and each later one, begins with the guest's coordinate travel to the host
+  (`coop_native_fast_travel.c` xcx_native_fast_travel_join), which makes the game remove the guest's own enemies
+  and ask for the area's placements again, and those requests are the ones turned away (58 at FN Site 116 at
+  each join). Before, the guest's world stayed empty between sessions.
+- On foot or riding across a rebuild. The coordinate travel's request byte +0x33 puts the player into its Skell
+  on arrival (main+0x130864 sets it; the fast travel main+0x128bc0 leaves it 0). It is now set only when the
+  player rides at that moment, or at a join to a host that rides (`coop_native_fast_travel.c` travel_byte33).
+  Before, every rebuild after a session and every join put both players into their Skells.
+- A copy that dies in the ordinary way on the guest gives its reference back like a closed one
+  (`coop_native_enemy_receive.c` owner_release): at once when its object is unregistered, else after the
+  session. Before, each death kept one reference until the process ended.
+- The host's table of local placements (`coop_native_enemies.c` locals) is carried across the state restore
+  (xcx_native_enemies_placements_take and _put). Before, the enemies the rebuild had placed up to the restore
+  were forgotten and the next session shared fewer (46 of 58 when the restore came at once, none when the host
+  had waited for Connect Again). How many enemies a session shares also follows the time of day: FN Site 116 has
+  58 placements by day and 43 at night.
 - Checked on one PC (host and guest over 127.0.0.1), then between two PCs on one tailnet: the link connected, both
   games completed the two-player join, and in about 17,000 datagrams at a 35 ms round trip nothing was lost or forged.
   DTLS and rejoining were checked on one PC: three sessions in a row in the same two games (End, then Connect Again,
   twice), and a guest that closed its game and started again joining the host that kept running.
+  Closing was checked on one PC with End from either side and with a lost connection (one game's process frozen
+  for 36 s): with the host in a battle, with the guest in a battle with a shared copy, with both players in
+  their Skells, with the host or the guest in an interior, and right after or during a travel of either player.
+  Every close finished the ordinary way on both games and the next session joined.
+  Open: once, about a second after its state had been put back following a lost connection, the guest crashed in
+  the original's main+0x924c80. That function walks a list of timed nodes in the manager at [main+0x1dc1410]
+  (a table of 0x128-byte entries with a delayed-release list behind it) and read a node pointer that was not a
+  pointer any more: heap memory that had been reused. That build gave a slot's reference back while its object
+  was still registered with the session's property manager, so the original could write into memory already
+  freed. The reference is now given back only once the object is unregistered, or after the original's
+  teardown, and seven more lost-connection closes of the guest ended without it. The link between
+  the two is an inference, not a proof: the crash was seen once and never reproduced on purpose.
+- Test runs: `-TestEnv <file>` gives the games extra `XCX_*` settings (one `NAME=value` per line), for example
+  `XCX_INPUT_LIVE_SCRIPT` (button presses from a file) and `XCX_TEST_TRAVEL_FILE` (`coop_native_fast_travel.c`
+  xcx_native_test_travel_tick). Lines of that file, each with a growing serial: `<n> <x> <y> <z>` a coordinate
+  travel, `<n> skell <x> <y> <z>` the same into the Skell, `<n> jump <id>` the game's fast travel to a skip-travel
+  id (1 is the BLADE Barracks, 3 the Central Industrial District), `<n> stuck` holds the next close so that the
+  15 s watchdog ends it.

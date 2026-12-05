@@ -7,6 +7,7 @@
 #   powershell -ExecutionPolicy Bypass -File tools\coop\play_coop.ps1 -Game <game folder> [-Exe <xcx.exe>]
 #       [-CoopDir <folder>] [-SaveFrom <profile folder>] [-HostPad <device>] [-GuestPad <device>] [-PrepareOnly]
 #       [-SplitScreen] [-NoControllerCheck] [-AutoBegin] [-Online host|guest [-Peer <address>] [-Password <text>] [-Port <n>] [-Link dtls|cng]]
+#       [-TestEnv <file>]
 #
 # -Game          the game folder the installer made (exefs, romfs and the shader caches are read from it; nothing in it
 #                is written)
@@ -33,6 +34,11 @@
 #                Mbed TLS). Both computers must use the same.
 # -AutoBegin     unattended test: each game confirms its title screen by itself and co-op begins as soon as both
 #                players stand in the world
+# -TestEnv       test runs: a file of NAME=value lines (# starts a comment) set in the environment of the games this
+#                call starts, after the shell's own XCX_* variables were dropped. For the test keys the game reads from
+#                its environment only (docs/testing.md: XCX_FAKE_PAD, XCX_MENU_TEST_CAL, XCX_MENU_TEST_DIR) and for
+#                settings such as XCX_INPUT_LIVE_SCRIPT and XCX_TEST_TRAVEL_FILE. Only names starting with XCX_ are
+#                taken; XCX_NATIVE_NET_KEY and XCX_OPENING_CONNECT_FILE are the launcher's own and are refused.
 #
 # Layout of -CoopDir:
 #   host\, guest\        xcx.exe, its DLLs, romfs-index.bin, the shader caches (copied once) and xcx.ini (rewritten
@@ -45,7 +51,7 @@
 # both players stand in the world, "Begin Split-Screen Co-op" in the small window connects them.
 param([Parameter(Mandatory=$true)][string]$Game,[string]$Exe='',[string]$CoopDir='',[string]$SaveFrom='',[string]$HostPad='',[string]$GuestPad='',
       [switch]$PrepareOnly,[switch]$SplitScreen,[switch]$NoControllerCheck,[switch]$AutoBegin,
-      [ValidateSet('host','guest')][string]$Online='',[string]$Peer='',[string]$Password='',[ValidateRange(1,65535)][int]$Port=27880,[ValidateSet('dtls','cng')][string]$Link='dtls')
+      [ValidateSet('host','guest')][string]$Online='',[string]$Peer='',[string]$Password='',[ValidateRange(1,65535)][int]$Port=27880,[ValidateSet('dtls','cng')][string]$Link='dtls',[string]$TestEnv='')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $Game=(Resolve-Path -LiteralPath $Game).Path
@@ -305,6 +311,15 @@ if ($PrepareOnly) { Write-Output "Prepared in ${CoopDir}: $size per game, saves\
 # Each game's settings come from its own xcx.ini; the one variable both read is the Begin file. The XCX_* variables of
 # this shell are dropped for the games only.
 $keep=@{}; Get-ChildItem Env:XCX_* | ForEach-Object { $keep[$_.Name]=$_.Value; Remove-Item -LiteralPath ('Env:'+$_.Name) }
+$testNames=@()
+if ($TestEnv) {
+    foreach ($line in Get-Content -LiteralPath $TestEnv) {
+        if ($line -notmatch '^\s*(XCX_[A-Z0-9_]+)\s*=\s*(.*?)\s*$') { continue }
+        if ($Matches[1] -in 'XCX_NATIVE_NET_KEY','XCX_OPENING_CONNECT_FILE') { throw "-TestEnv may not set $($Matches[1])." }
+        Set-Item -LiteralPath ('Env:'+$Matches[1]) -Value $Matches[2]; $testNames+=$Matches[1]
+    }
+    Write-Host "Test environment from ${TestEnv}: $($testNames -join ', ')"
+}
 $env:XCX_OPENING_CONNECT_FILE=$connect
 if ($netKey) { $env:XCX_NATIVE_NET_KEY=$netKey; $netKey='' }
 try {
@@ -321,6 +336,7 @@ try {
     }
 } finally {
     Remove-Item Env:XCX_OPENING_CONNECT_FILE,Env:XCX_NATIVE_NET_KEY -ErrorAction SilentlyContinue
+    foreach ($name in $testNames) { Remove-Item -LiteralPath ('Env:'+$name) -ErrorAction SilentlyContinue }
     foreach ($name in $keep.Keys) { Set-Item -LiteralPath ('Env:'+$name) -Value $keep[$name] }
 }
 if ($Online) {

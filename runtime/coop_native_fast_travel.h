@@ -102,4 +102,5 @@ void xcx_native_fast_travel_tick(Cpu *c,XcxNativeSessionTransport *t,unsigned ro
 void xcx_native_fast_travel_join_again(int after_rebinds);   /* negative: at once */
 /* V465, test aid only (test_travel_file in xcx.ini; see the .c file). Both games, once per session update. */
 void xcx_native_test_travel_tick(Cpu *c,unsigned role);
+int xcx_native_test_close_stuck(void);   /* test aid: the "stuck" line of the test travel file */
 #endif

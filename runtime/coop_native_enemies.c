@@ -1,3 +1,4 @@
+#include <stdlib.h>
 #include "coop_native_skell.h"
 #include "coop_native_admission.h"
 #include "coop_native_enemies.h"
@@ -1255,10 +1256,24 @@ int xcx_native_enemies_natural_pop_check(Cpu *c){
     if(!c || !natural_retrying || c->x[1]!=natural_retrying)return 0;
     c->x[0]=0;return 1;
 }
+/* The guest turns its own placements away only while it is in a session (two-peer start complete, not yet
+   ended; set every tick by coop_native_session.c rt_coop_native_session_tick). Before, it turned them away
+   whenever native_enemies = receive, so a guest waiting for the host, or playing on after a session, had a
+   world without enemies. Without a session its placements are the game's own. Entering a session is as it
+   was: right after the two-peer start the guest makes the original coordinate travel to the host
+   (coop_native_fast_travel.c xcx_native_fast_travel_join), which loads the world again; that load's
+   placements are turned away, so the guest's local enemies are gone before the host's copies stand there.
+   Leaving one: the world rebuild after the session (coop_native_session.c after_session) places them again.
+   Zero in the modules' state before the first session, so the state restore also clears it. */
+static _Atomic int guest_joined;
+void xcx_native_enemies_guest_joined(int joined){atomic_store_explicit(&guest_joined,joined!=0,memory_order_relaxed);}
 int xcx_native_enemies_natural_spawn(Cpu *c){
     if(!c || !xcx_native_enemy_natural_enabled() || c->x[30]!=MAIN(0x384bac) || (uint32_t)c->x[6])return 0;
     const char *mode=cfg_get("XCX_NATIVE_ENEMIES");
-    if(mode && !strcmp(mode,"receive")){natural_turned++;return 2;}
+    if(mode && !strcmp(mode,"receive")){
+        if(!atomic_load_explicit(&guest_joined,memory_order_relaxed))return 0;
+        natural_turned++;return 2;
+    }
     if(!mode || strcmp(mode,"spawn"))return 0;
     /* The session's controller (slot 0's) must be up, with its creation gate. */
     int up=enemies[0].initialized && !enemies[0].closing && byte_is(enemies[0].controller,0x10e8,1) &&
@@ -1294,6 +1309,38 @@ int xcx_native_enemies_natural_create(Cpu *c){
     /* f_fcc90 entry from f_384c60's local path: (data, scale, ...). */
     if(c && c->x[30]==MAIN(0x384ea8)){pending_data=(uint32_t)c->x[0];pending_scale=(uint32_t)c->x[1];}
     return 0;
+}
+/* The table of local placements across the end of a session.
+
+   Putting the modules' state back after a session (session_state.c, called by coop_native_session.c
+   after_session) also put this table back to what it held before the first session: actors of a world that
+   no longer exists. The enemies the world rebuild had just placed, and every placement up to the moment of
+   the restore, were forgotten, and the next session could share only what the game placed after it (logs
+   20261204-235800-host.log: second session, "natural placements shared 0", every living enemy "NOT in the
+   table of placements waiting to be shared"; the earlier 46 and 32 of 58 were the placements that happened
+   to come after the restore). The table describes this game's world, not a session, so it is carried over:
+   take() copies it before the restore, put() writes back the entries that still wait and whose actor still
+   exists, and frees the copy. The copy's pointer lives on the caller's stack, outside the restored state. */
+typedef struct LocalsCopy {unsigned count;NaturalLocal rows[sizeof locals/sizeof *locals];} LocalsCopy;
+void *xcx_native_enemies_placements_take(void) {
+    LocalsCopy *copy=malloc(sizeof *copy);
+    if(!copy)return NULL;
+    copy->count=local_count;memcpy(copy->rows,locals,sizeof locals);
+    return copy;
+}
+void xcx_native_enemies_placements_put(void *taken) {
+    LocalsCopy *copy=taken;
+    if(!copy)return;
+    unsigned kept=0;
+    memset(locals,0,sizeof locals);
+    for(unsigned i=0;i<copy->count && i<sizeof locals/sizeof *locals;i++) {
+        NaturalLocal n=copy->rows[i];
+        if(n.state || !n.handle || resolve(n.handle)!=n.actor || !byte_is(n.actor,0xb4,5) || field(n.actor,0x1c8))continue;
+        n.retry_ms=0;n.hidden_tries=0;locals[kept++]=n;
+    }
+    local_count=kept;
+    rt_log("native enemy: %u of %u local placements carried into the next session's table",kept,copy->count);
+    free(copy);
 }
 int xcx_native_enemies_natural_created(Cpu *c){
     if(!c || !xcx_native_enemy_natural_enabled())return 0;
@@ -1912,7 +1959,7 @@ static int close_natural(Cpu *c) {
     natural_death(c);
     if(!enemy.attempted)return 1;
     uint64_t now=plat_now_ms();
-    if(enemy.dying && now-enemy.dying>=NATURAL_CLOSE_UNREGISTER_MS && resolve(enemy.handle)!=enemy.actor && generation_gone() &&
+    if(enemy.dying && now-enemy.dying>=NATURAL_CLOSE_UNREGISTER_MS && resolve(enemy.handle)!=enemy.actor && generation_gone() && owner(c) &&
        pointer(enemy.object) && field(enemy.object,0)==MAIN(0x1c557f8) && field(enemy.object,0x10)==enemy.control &&
        (field(enemy.object,0x38) || field(enemy.object,0x40)) && !enemy.retiring) {
         enemy.retiring=1;   /* once */
@@ -1937,7 +1984,8 @@ static int controller_one(Cpu *c,uint64_t controller,unsigned role,int ready,int
     if(atomic_flag_test_and_set_explicit(&busy,memory_order_acquire))return 0;
     int quiet=0;if(closing)enemy.closing=1;
     /* A quarantined natural slot still gives its enemy back at the close. */
-    if(enemy.fault && !(enemy.closing && enemy.initialized && xcx_native_enemy_slot_natural()))goto done;
+    /* Any other quarantined slot does not hold the close: what it retained stays, as after the watchdog. */
+    if(enemy.fault && !(enemy.closing && enemy.initialized && xcx_native_enemy_slot_natural())){quiet=enemy.closing;goto done;}
     if(!enemy.initialized) {
         if(enemy.closing){quiet=1;goto done;}
         uint64_t actor;uint32_t handle,map;XcxCoopAreaSnapshot area={0};
@@ -1958,6 +2006,13 @@ static int controller_one(Cpu *c,uint64_t controller,unsigned role,int ready,int
        the world does while the rest of the session closes (the players'
        detach changes the master, which used to quarantine every empty slot). */
     if(enemy.closing && !enemy.attempted){quiet=1;goto done;}
+    /* A closing slot gives its natural enemy back whatever this game's world does meanwhile. The world test
+       below (master, map, area) is for sharing; a fast travel begun just before the close, or the players'
+       detach, changes the master, and the slot then quarantined, never reported quiet, and the close waited
+       for it for the rest of the process. close_natural() needs the session's owner only (thread, controller,
+       session, manager): it identifies the actor by its handle and its network object, and when the world
+       change has already taken the actor it waits for the object's unregistration like after any retirement. */
+    if(enemy.closing && xcx_native_enemy_slot_natural() && controller==enemy.controller && owner(c)){quiet=close_natural(c);goto done;}
     if(controller!=enemy.controller || !world(c)){
         if(world_reset(c,controller))goto done;
         /* Relaxed: a reset first tears the old world down while slot0 still
@@ -2004,8 +2059,13 @@ static int controller_one(Cpu *c,uint64_t controller,unsigned role,int ready,int
             float dx=at[0]-from[0],dz=at[2]-from[2],d=sqrtf(dx*dx+dz*dz);
             if(!near_id || d<near_d){near_id=e->id;near_d=d;}
         }
-        rt_log("native enemy: natural placements shared %u turned away %u queued %u free slots %u deaths %u nearest %llx distance %.0f",
-            natural_shared,natural_turned,natural_count,natural_free(),natural_deaths,(unsigned long long)near_id,near_d);
+        /* The table of local placements: rows, of them waiting with a living actor, waiting with the
+           actor gone, and promoted or marked gone. */
+        unsigned waiting=0,lost=0,used=0;
+        for(unsigned i=0;i<local_count;i++){
+            if(locals[i].state)used++;else if(resolve(locals[i].handle)==locals[i].actor)waiting++;else lost++;}
+        rt_log("native enemy: natural placements shared %u turned away %u queued %u free slots %u deaths %u nearest %llx distance %.0f; local table %u rows: %u waiting, %u waiting without actor, %u used",
+            natural_shared,natural_turned,natural_count,natural_free(),natural_deaths,(unsigned long long)near_id,near_d,local_count,waiting,lost,used);
         /* V192 diagnostic: shared enemies within 150 m of the host player, by id
            (low 24 bits), position and distance; the guest logs its copies the
            same way ('copies near'). 60 reports at most. */

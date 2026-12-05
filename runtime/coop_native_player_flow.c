@@ -2510,8 +2510,10 @@ int xcx_native_player_flow_tick(Cpu *c,uint64_t controller,unsigned role,uint64_
     if(!flow.enabled)return 1;
     if(atomic_flag_test_and_set_explicit(&lock,memory_order_acquire))return 0;
     int quiet=0;
-    if(flow.fault)goto done;
     if(closing)flow.closing=1;
+    /* A quarantined teammate module does not hold the close (coop_native_players.c
+       xcx_native_players_controller, "The close in a changed world"). */
+    if(flow.fault){quiet=flow.closing;goto done;}
     uint64_t now=plat_now_ms();
     if(!positive_ms || now<positive_ms || now-positive_ms>250)goto done;
     flow.positive_ms=positive_ms;

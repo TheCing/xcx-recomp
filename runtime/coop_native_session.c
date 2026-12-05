@@ -168,8 +168,15 @@ static int boundary(Cpu *c,uint64_t controller) {
         field(MAIN(0x1e0cc48),0)==root && field(root,0x78)==world;
 }
 static int online_mode(void);
+/* The close of a session, from close_request to the retirement of the original session objects.
+   started: when it began. quiet: the modules were quiet once and the close was handed to the original (V443).
+   forced: it was not finished CLOSE_WATCHDOG_MS later and the original session was closed without them
+   (rt_coop_native_session_tick). */
+enum { CLOSE_WATCHDOG_MS=15000 };
+static struct { uint64_t started; int quiet,forced; } closing_state;
 static void close_request(const char *why) {
     if(!live.closing)rt_log("native session: closing: %s",why);
+    if(!live.closing){uint64_t now=plat_now_ms();closing_state.started=now?now:1;}
     /* V437 online: the other computer is told now (transport farewell). */
     if(!live.closing && online_mode() && live.transport && xcx_native_session_transport_farewell(live.transport))
         rt_log("online: the other player was told that this game left the session");
@@ -194,6 +201,18 @@ static void carrier_refused(int outbound,int roster_only,const void *bytes,size_
 }
 static int send_packet(void *unused,uint64_t peer,const void *bytes,size_t size) {
     (void)unused;
+    /* The guest while it closes: the packet is taken and dropped, not refused.
+       The original's connection to the host probes the link when nothing has arrived for half a second
+       (main+0xbea4a0 calls main+0xbeb480), and when the probe's send is refused it marks the host as failed
+       (main+0xbeb650). A guest whose host has failed ends the session by itself at once ("first native close
+       ... requested=0"). Our close refused every send from its first moment, so the guest's original session
+       was gone about a second later, before the received enemies and the players had let go of it, and every
+       guest close ended through the "kept until the process ends" fallback (run 20261204-232510, guest). An
+       accepted send keeps the original session standing, as it stands through a silent link in play, until our
+       modules are quiet and the close is handed to the original the ordinary way. Not past the watchdog: a
+       close that does not finish must be able to end. The host is the session's owner; a failed guest does
+       not end its session, and its close is as it was. */
+    if(live.closing && live.role==2 && !closing_state.forced)return 1;
     uint16_t event=0;
     if(bytes && size>=2)memcpy(&event,bytes,2);
     int admitted=1,projected=0,stripped=0;
@@ -567,7 +586,7 @@ void xcx_opening_offline_tick(Cpu *c, uint64_t controller) {
    and from its companion respawn, 0x126ed8), and the original coordinate travel to where the player stands
    rebuilds the world, which creates every member and Skell from those records. Nothing of the other game is
    copied or kept. Split-screen keeps its behaviour (the session's own slot restore only). */
-static struct { unsigned stage,waiting_logged; uint64_t since,checked; } after;
+static struct { unsigned stage,waiting_logged,transition; uint64_t since,checked; } after;
 /* 1 while the launcher's control file says the player ended online co-op ("Disconnect"). */
 static int online_disconnected(void) {
     const char *path=cfg_get("XCX_NATIVE_NET_CONTROL");
@@ -597,12 +616,20 @@ static void after_session(Cpu *c,uint64_t subject) {
                 (unsigned long long)(a?field(a,0x1f0):0),m15,m16);}
     }
     if(!boundary(c,subject) || plat_thread_id()!=live.owner)goto done;
+    if(after.stage==3)xcx_native_test_travel_tick(c,live.role);   /* test aid: also between sessions */
     if(after.stage==0) {
         /* The rebuild starts when this game's player is settled, or five seconds after the close: on the guest
            of run native-auto-v444-20261127-090434 the player was never "settled" again after the session (the
            readout above says why), and the rebuild is what puts that right. */
         if(!after.since)after.since=now?now:1;
-        if(!gameplay(now) && now-after.since<5000)goto done;
+        /* A world change that is under way (a fast travel or map jump begun just before the session ended)
+           is left to finish: the game drops a travel asked for during a load, and the party records are
+           read by the load. Once one was seen the wait is for the settled overworld, 40 s at most. */
+        {XcxCoopAreaSnapshot area;
+         if(!after.transition && xcx_coop_observe_area(MOD_MAIN_BASE,read_at,&area) && area.transition_active) {
+             after.transition=1;rt_log("native session end: a world change is under way; the rebuild waits for it to finish");
+         }}
+        if(!gameplay(now) && now-after.since<(after.transition?40000u:5000u))goto done;
         uint64_t actor=resolve(word(field(MAIN(0x1df5960),0),0x20));
         Cpu saved=*c;
         (void)rt_call(c,MAIN(0x34c570),0);
@@ -630,7 +657,12 @@ static void after_session(Cpu *c,uint64_t subject) {
             goto done;
         }
         rt_log("native session end: the session modules are put back to their state before the first session; a new session can start");
+        /* The host's table of this world's local placements is not session state: it is carried over
+           (coop_native_enemies.c xcx_native_enemies_placements_take). */
+        xcx_native_enemy_receive_release_kept(c);
+        void *placements=xcx_native_enemies_placements_take();
         (void)xcx_session_state_restore();
+        xcx_native_enemies_placements_put(placements);
         /* everything static in this file is now as it was just before the first initialization, busy held */
         goto done;
     } else if(after.stage==2 && gameplay(now)) {
@@ -655,7 +687,7 @@ void rt_coop_native_session_tick(Cpu *c,uint64_t subject,unsigned kind) {
         if(live.owner==tid) {xcx_native_session_transport_close(live.transport);live.transport=NULL;}
         live.quarantined=1;goto done;
     }
-    if(!live.owner && !gameplay(now))goto done;
+    if(!live.owner && !gameplay(now)){xcx_native_test_travel_tick(c,live.role);goto done;}   /* test aid: also before a session */
     Cpu saved=*c;
     if(!live.owner) {
         /* V444: the copy another session in this process starts from (session_state.c). */
@@ -711,6 +743,7 @@ void rt_coop_native_session_tick(Cpu *c,uint64_t subject,unsigned kind) {
         else {live.connected=1;rt_log("native session: original %s start returned; local backend connected",live.role==1?"host":"join");}
     }
     int enemies_quiet,received_quiet;
+    xcx_native_enemies_guest_joined(live.role==2 && live.announced && !live.closed);
     {XCX_COST_BEGIN;enemies_quiet=xcx_native_enemies_controller(c,live.controller,live.role,
         live.announced && !live.closing && gameplay(now),live.closing);XCX_COST_END(XCX_COST_ENEMIES);}
     {XCX_COST_BEGIN;received_quiet=xcx_native_enemy_receive_controller(c,live.controller,live.role,
@@ -724,6 +757,7 @@ void rt_coop_native_session_tick(Cpu *c,uint64_t subject,unsigned kind) {
     {XCX_COST_BEGIN;players_quiet=xcx_native_players_controller(c,live.controller,live.role,
         live.announced && !live.closing && gameplay(now),live.closing && enemies_quiet);XCX_COST_END(XCX_COST_PLAYERS);}
     players_quiet=players_quiet && enemies_quiet;
+    if(live.closing){xcx_native_test_travel_tick(c,live.role);if(xcx_native_test_close_stuck())players_quiet=0;}   /* test aid */
     if(live.announced)xcx_native_world_observe_tick(c,live.controller,live.role);
     if(live.announced && !live.closing){xcx_native_battle_probe(live.role);
         xcx_native_ai_watch(live.role,live.role==1?xcx_native_enemies_nearest_handle():xcx_native_enemy_receive_nearest_handle());}
@@ -749,9 +783,22 @@ void rt_coop_native_session_tick(Cpu *c,uint64_t subject,unsigned kind) {
        about the session object that is now gone (run native-auto-v442-20261127-085235, host: "native enemy:
        quarantined: world or native session owner changed" after the detach, and the close then waited for
        them for the rest of the process), so the first quiet answer stands. */
-    static int quiet_latched;
-    if(live.closing && service_quiet)quiet_latched=1;
-    if(live.closing && quiet_latched)service_quiet=1;
+    if(live.closing && service_quiet)closing_state.quiet=1;
+    if(live.closing && closing_state.quiet)service_quiet=1;
+    /* A close that is not quiet CLOSE_WATCHDOG_MS after it began does not wait for ever: the original session
+       is closed without the modules (the controller's own close, main+0x4dd2ec, through start_close). The end
+       is then the one below for a session the original ended first: the transport is closed, what the modules
+       still hold stays allocated until the process ends, and after_session rebuilds party and world. Before
+       this a module that could not let go (a remote player whose slot release was refused, an enemy slot in a
+       changed world) held the close for the rest of the process. */
+    if(live.closing && !live.closed && !service_quiet && !closing_state.forced && closing_state.started &&
+       now>closing_state.started && now-closing_state.started>=CLOSE_WATCHDOG_MS) {   /* started may be later than this tick's now */
+        closing_state.forced=1;
+        rt_log("native session: the close is not finished after %u s (enemies quiet %d, received quiet %d, players quiet %d); the original session is closed without them",
+            (unsigned)(CLOSE_WATCHDOG_MS/1000),enemies_quiet,received_quiet,players_quiet);
+        if(live.control)(void)xcx_local_control_request_close(live.control);
+        if(live.started)(void)xcx_native_session_start_close(c);
+    }
     if(live.closing && service_quiet) {
         if(live.control)(void)xcx_local_control_request_close(live.control);
         if(live.started)(void)xcx_native_session_start_close(c);
@@ -892,15 +939,16 @@ void rt_coop_native_session_tick(Cpu *c,uint64_t subject,unsigned kind) {
        players: quarantined" while the companion's respawn was queued). The session is then gone on the native
        side whatever our modules still hold; ten seconds after it is detached and its task is done, the close
        is finished without the orderly retirement: the references our modules kept stay allocated until the
-       process ends, and the party and the world are rebuilt by the original (after_session). */
+       process ends, and the party and the world are rebuilt by the original (after_session). After the
+       watchdog above closed the session nothing more is expected of the modules, and two seconds are enough. */
     static uint64_t detached_ms;
     if(live.closing && live.started && s.attempted && !s.attached && s.session_task_done && !field(live.controller,0x18)) {
         if(!detached_ms)detached_ms=now?now:1;
     } else detached_ms=0;
-    if(live.closing && !live.closed && detached_ms && now-detached_ms>=10000 &&
+    if(live.closing && !live.closed && detached_ms && now-detached_ms>=(closing_state.forced?2000u:10000u) &&
        !(service_quiet && s.native_owners_released)) {
         if(live.caller_pin){rt_call(c,MOD_SDK_BASE+UINT64_C(0x5b7970),1,live.backend.control);live.caller_pin=0;}
-        xcx_native_session_transport_close(live.transport);live.transport=NULL;live.closed=1;
+        xcx_native_session_transport_close(live.transport);live.transport=NULL;live.closed=1;xcx_native_enemies_guest_joined(0);
         rt_log("native session: the original session ended before every module was quiet (enemies %d received %d players %d service %d); transport closed, what the modules still hold is kept until the process ends",
             enemies_quiet,received_quiet,players_quiet,service_quiet);
         goto restore;
@@ -913,7 +961,7 @@ void rt_coop_native_session_tick(Cpu *c,uint64_t subject,unsigned kind) {
         }
         (void)xcx_local_control_release(live.control);live.control=NULL;
         rt_call(c,MOD_SDK_BASE+UINT64_C(0x5b7970),1,live.controller_control);
-        xcx_native_session_transport_close(live.transport);live.transport=NULL;live.closed=1;
+        xcx_native_session_transport_close(live.transport);live.transport=NULL;live.closed=1;xcx_native_enemies_guest_joined(0);
         rt_log("native session: native owners retired and local transport closed");
     }
 restore:
