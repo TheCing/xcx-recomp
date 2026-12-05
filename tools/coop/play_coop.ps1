@@ -431,5 +431,8 @@ $form.Dispose()
 foreach ($r in $roles) { $r.reader.Dispose() }
 # Keep the ten newest sessions' logs.
 $starts=@(Get-ChildItem -LiteralPath $logs -File | Where-Object { $_.Name -match '^(\d{8}-\d{6})-' } | ForEach-Object { $Matches[1] } | Sort-Object -Unique -Descending)
-foreach ($old in ($starts | Select-Object -Skip 10)) { Get-ChildItem -LiteralPath $logs -Filter "$old-*" | Remove-Item -Force -Confirm:$false }
+# A file another process still holds stays for the next start; tidying never fails the session.
+foreach ($old in ($starts | Select-Object -Skip 10)) {
+    foreach ($file in Get-ChildItem -LiteralPath $logs -Filter "$old-*") { try { Remove-Item -LiteralPath $file.FullName -Force -Confirm:$false } catch {} }
+}
 if ($failed) { Write-Host "A game closed with an error. Its log is in $logs"; exit 1 }
