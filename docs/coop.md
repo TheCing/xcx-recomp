@@ -106,7 +106,10 @@ The mod is the 0.1.22 tree plus additions. Master is 401 commits past v0.1.22.
 `tools/coop/play_coop.ps1 -Online host|guest` starts only this computer's game. Each player needs the co-op build
 (`python tools/dev_build.py --game <game folder> --coop`), a save and one controller. A player who installed with
 XCX-Setup needs neither git nor the toolchain: unpack the branch's Download ZIP from GitHub and, inside it, run
-`<XCX-Setup>\python\python.exe tools\dev_build.py --setup <XCX-Setup> --game <game folder> --coop`. Both use the same password; the
+`<XCX-Setup>\python\python.exe tools\dev_build.py --setup <XCX-Setup> --game <game folder> --coop`. Or double-click
+`Play Co-op Online.cmd` there (`tools/coop/play_online.ps1`): it finds the game folder XCX-Setup installed last and the
+XCX-Setup folder (or asks for each with a folder window), builds, asks host or join and the host's address, and
+starts the launcher. Checked with XCX-Setup 0.1.23 and no git: the first build took 4 minutes. Both use the same password; the
 launcher turns it into the link's key and the session number (PBKDF2-SHA256), passes the key to the game in its
 environment only, and never writes it to a file.
 
