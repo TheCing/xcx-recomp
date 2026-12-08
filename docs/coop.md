@@ -181,7 +181,9 @@ On the guest's computer, with the host's Tailscale address (`tailscale ip -4` on
 - Checked on one PC (host and guest over 127.0.0.1), then between two PCs on one tailnet: the link connected, both
   games completed the two-player join, and in about 17,000 datagrams at a 35 ms round trip nothing was lost or forged.
   DTLS and rejoining were checked on one PC: three sessions in a row in the same two games (End, then Connect Again,
-  twice), and a guest that closed its game and started again joining the host that kept running.
+  twice), and a guest that closed its game and started again joining the host that kept running. Then the build of
+  this branch with the DTLS link was played between the two PCs over Tailscale (guest on the second PC, host by its
+  MagicDNS name): the session joined and play went on without a fault.
   Closing was checked on one PC with End from either side and with a lost connection (one game's process frozen
   for 36 s): with the host in a battle, with the guest in a battle with a shared copy, with both players in
   their Skells, with the host or the guest in an interior, and right after or during a travel of either player.
