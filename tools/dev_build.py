@@ -161,7 +161,12 @@ def lifter_versions(python):
 
 
 def git(*args):
-    return subprocess.run(['git', '-C', str(ROOT), *args], capture_output=True, text=True).stdout.rstrip()
+    """Git's answer, or '' when git is not installed or the checkout is a downloaded zip with no .git folder (a
+    player building a branch from GitHub's Download ZIP); only the build stamp and the first line use it."""
+    try:
+        return subprocess.run(['git', '-C', str(ROOT), *args], capture_output=True, text=True).stdout.rstrip()
+    except OSError:
+        return ''
 
 
 def build_stamp(exe):
