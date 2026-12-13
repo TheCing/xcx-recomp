@@ -403,13 +403,24 @@ int xcx_native_enemy_receive_natural_removal(uint64_t id){
     }
     return 0;
 }
+/* A copy that is not ready yet ends the same way when its actor is gone or the
+   host's removal reached its record. The host removes an enemy that leaves its
+   range whether or not this game has started the copy's model (after a fast
+   travel the copies of a whole area are created in one update and the host is
+   already moving on). Such a slot used to wait for "ready" for good: the
+   original retired the actor and took it off its remote-enemy list, the slot
+   still counted it (tracked_others), and creation_capacity(), which wants the
+   list's used count to equal that number, refused every later copy in every
+   slot until a world reset or a new session cleared the slots. Only the HP
+   terms wait for a ready copy: before activation its HP is not yet a fact. */
 static int remote_dead(void){
-    if(!xcx_native_enemy_death_allowed() || !receive.attempted || !receive.ready)return 0;
+    if(!xcx_native_enemy_death_allowed() || !receive.attempted)return 0;
     if(resolve(receive.handle)!=receive.actor)return 1;
     /* The host's original removal (its multiplayer death signal; the host's
        object keeps its last HP) unregistered or flagged this copy's record. */
     uint64_t record=field(receive.object,0x38);uint8_t removed=0;
     if(!record || (rd(record+0xc,&removed,1) && (removed&2)))return 1;
+    if(!receive.ready)return 0;
     int32_t hp=1;
     return (receive.accepted.valid && receive.accepted.current[76] && flat_hp(receive.accepted.current,80)<=0) ||
         (field(receive.actor,0x200)==receive.battle && rd(receive.battle+0x250,&hp,4) && hp<=0);
@@ -421,6 +432,8 @@ static int remote_dying(void){
     uint64_t now=plat_now_ms();receive.dying=now?now:1;remote_deaths++;remote_dead_id(receive.id);
     battle_start_dead(receive.id);
     int present=resolve(receive.handle)==receive.actor;
+    if(!receive.ready)rt_log("native remote enemy: slot %u id %llx left before its copy was ready; the slot follows the original removal as for a ready copy",
+        xcx_native_enemy_slot(),(unsigned long long)receive.id);
     rt_log("native remote enemy: REMOTE NATURAL ENEMY DIED slot %u id %llx handle %x actor %llx present %d record %llx HP %d accepted %d; original death and cleanup continue (deaths %u)",
         xcx_native_enemy_slot(),(unsigned long long)receive.id,receive.handle,(unsigned long long)receive.actor,present,(unsigned long long)field(receive.object,0x38),
         present?(int32_t)word(receive.battle,0x250):-1,receive.accepted.valid?flat_hp(receive.accepted.current,80):-1,remote_deaths);
