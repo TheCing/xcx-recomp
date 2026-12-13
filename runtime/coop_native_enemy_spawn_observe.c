@@ -6,6 +6,7 @@
 #include "host.h"
 #include "layout.h"
 #include "platform/platform.h"
+#include <stdatomic.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -554,18 +555,33 @@ int xcx_native_party_state_observe(Cpu *c){
     return 0;
 }
 
-/* V376 opening diagnostics. Read the borrowed resource before the original operates on it. */
+/* V376 opening diagnostics. Read the borrowed resource before the original operates on it.
+   Only the unusual case is logged every time: an unreadable header or a null table, what the V384 crash below
+   read. The ordinary construct, replace, delete and destroy of a layout pane are counted and only the first
+   ones logged. Opening or closing the map handles about 8000 panes, and a line for each one, written straight
+   to the log file (runtime/main.c rt_log_raw), froze a guest's game for 2.5 to 8 s while the map opened or
+   closed, during the first online test between two homes. The hooks read and return either way, so the game
+   is unchanged. */
+#define OPENING_ROUTINE_LINES 64
+#define OPENING_UNUSUAL_LINES 512
 static int opening_resource(Cpu *c, const char *event, int incoming, int update) {
+    static atomic_uint routine, unusual;
     uint64_t owner = c->x[0], previous = 0;
     uint32_t header[9] = {0};
     int readable = rd(owner + 0xe0, &previous, sizeof previous);
     uint64_t resource = incoming ? c->x[1] : previous;
     int header_ok = rd(resource, header, sizeof header);
-    if (!update || !header_ok || header[8] == 0) {
+    int odd = !header_ok || header[8] == 0;
+    if (update && !odd) return 0;
+    unsigned n = odd ? atomic_fetch_add(&unusual, 1) + 1 : atomic_fetch_add(&routine, 1) + 1;
+    if (odd ? n <= OPENING_UNUSUAL_LINES : n <= OPENING_ROUTINE_LINES) {
         rt_log("opening resource: %s owner %llx prior %llx read %d resource %llx header-read %d magic %08x version %08x table %08x caller %llx",
                event, (unsigned long long)owner, (unsigned long long)previous, readable,
                (unsigned long long)resource, header_ok, header[0], header[1], header[8],
                (unsigned long long)rel(c->x[30]));
+    } else if (!odd && !(n % 50000)) {
+        rt_log("opening resource: %u ordinary pane events so far (the first %u logged), %u unusual", n, OPENING_ROUTINE_LINES,
+               atomic_load(&unusual));
     }
     return 0;
 }
