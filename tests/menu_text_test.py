@@ -69,6 +69,30 @@ def tables():
     return out
 
 
+def text_ids():
+    """({UiTextId name: value}, UI_TEXT_COUNT) from runtime/ui_text.h. A name set to another (UI_MENU_TITLE =
+    UI_MENU_FIRST) shares its value; every other name takes the next one."""
+    src = (ROOT / 'runtime' / 'ui_text.h').read_text(encoding='utf-8')
+    src = re.sub(r'/\*.*?\*/', '', re.sub(r'//[^\n]*', '', src), flags=re.S)
+    m = re.search(r'typedef enum\s*\{(.*?)\bUI_TEXT_COUNT\b', src, re.S)
+    if not m:
+        raise ValueError('ui_text.h: no enum ending in UI_TEXT_COUNT')
+    value, nxt = {}, 0
+    for entry in (e.strip() for e in m.group(1).split(',')):
+        if not entry:
+            continue
+        e = re.fullmatch(r'(UI_\w+)(?:\s*=\s*(UI_\w+))?', entry)
+        if not e:   # a number or an expression (= 5, = UI_X + 1): teach this parser before using one
+            raise ValueError(f'ui_text.h: enum entry not understood: {entry}')
+        if e.group(2):
+            value[e.group(1)] = value[e.group(2)]
+            nxt = value[e.group(2)] + 1
+        else:
+            value[e.group(1)] = nxt
+            nxt += 1
+    return value, nxt
+
+
 class MenuText(unittest.TestCase):
     def test_descriptions_fit_the_pane(self):
         t = tables()
@@ -86,6 +110,40 @@ class MenuText(unittest.TestCase):
                 if key.endswith('_DESC') and len(text) + note >= PANE:
                     too_long.append(f'{name} {key}: {len(text)} bytes, the pane leaves {PANE - 1 - note}')
         self.assertFalse(too_long, '\n'.join(too_long))
+
+    def test_menu_texts_in_en_ru_and_zh_hans(self):
+        # probe_menu_text (runtime/ov_probe.c) checks this only in xcx.exe --probe-services, which needs the game's
+        # files: every id from UI_MENU_FIRST to UI_MENU_LAST_ID has English, Russian and Simplified Chinese text.
+        # The Russian and Simplified Chinese tables also carry every other text English has, so a new one needs all
+        # three.
+        t = tables()
+        value, count = text_ids()
+        self.assertGreater(count, 100)
+        first = {}   # the name a failure shows for a value: the one the English table uses (an alias), else the first
+        for name, v in value.items():
+            if name in t['text_en'] or v not in first:
+                first[v] = name
+        # the language names come from the LANG_NAMES macro (through SWKBD), which tables() does not expand
+        src = (ROOT / 'runtime' / 'ui_text.c').read_text(encoding='utf-8')
+        macro = re.search(r'#define LANG_NAMES \\\n(.*?[^\\])\n', src, re.S)
+        self.assertTrue(macro, 'ui_text.c: no LANG_NAMES macro')
+        lang_names = {value[k] for k in re.findall(r'\[(UI_\w+)\]\s*=', macro.group(1))}
+        bodies = dict(re.findall(r'static const char \*const (text_\w+)\[UI_TEXT_COUNT\] = \{(.*?)\n\};', src, re.S))
+        have = {}
+        for name in ('text_en', 'text_ru', 'text_zh_hans'):
+            self.assertIn(name, t)
+            unknown = sorted(k for k in t[name] if k not in value)
+            self.assertFalse(unknown, f'{name} has id(s) the header does not define: {", ".join(unknown)}')
+            have[name] = {value[k] for k in t[name] if t[name][k]}
+            if re.search(r'\b(?:LANG_NAMES\b|SWKBD\()', bodies[name]):   # SWKBD(...) ends in LANG_NAMES
+                have[name] |= lang_names
+        menu = range(value['UI_MENU_FIRST'], value['UI_MENU_LAST_ID'] + 1)
+        for name in ('text_en', 'text_ru', 'text_zh_hans'):
+            missing = [first[v] for v in menu if v not in have[name]]
+            self.assertFalse(missing, f'{name} lacks menu id(s): {", ".join(missing)}')
+        for name in ('text_ru', 'text_zh_hans'):
+            missing = [first[v] for v in sorted(have['text_en'] - have[name])]
+            self.assertFalse(missing, f'{name} lacks id(s) English has: {", ".join(missing)}')
 
     def test_battle_music_texts(self):
         t = tables()
@@ -108,6 +166,13 @@ class MenuText(unittest.TestCase):
             for key in ('UI_MENU_DAWN_DUSK', 'UI_MENU_DAWN_DUSK_DESC', 'UI_MENU_DAWN_DUSK_SMOOTHED', 'UI_MENU_DAWN_DUSK_EXTENDED',
                         'UI_MENU_DARK_NIGHTS', 'UI_MENU_DARK_NIGHTS_DESC', 'UI_MENU_DARK_NIGHTS_DARKER',
                         'UI_MENU_DARK_NIGHTS_DARKEST'):
+                self.assertIn(key, t[name], f'{name} lacks {key}')
+
+    def test_battle_results_texts(self):
+        t = tables()
+        for name in ('text_en', 'text_ru'):
+            for key in ('UI_MENU_BATTLE_GROUP', 'UI_MENU_BATTLE_RESULTS', 'UI_MENU_BATTLE_RESULTS_DESC',
+                        'UI_MENU_BATTLE_RESULTS_STREAMLINED'):
                 self.assertIn(key, t[name], f'{name} lacks {key}')
 
 

@@ -151,6 +151,12 @@ static int xcx_cutscene(void) {
 
 void frame_step_init(void) {
     xcx_rate = rt_patch_set("xcx60");
+    // +0x4c starts at 1.0 (30 fps frames step one each) in every mode: the cheats' per-run steps (tools/cheats.py
+    // pace_words) read it whether set xcx60 is on or not, and xcx_rate_store keeps it at 30 / frame rate when it is.
+    if (rt_patch_page()) {
+        uint32_t one = 0x3f800000;   // 1.0f
+        atomic_store_explicit((_Atomic uint32_t *)((uint8_t *)rt_patch_page() + 0x4c), one, memory_order_release);
+    }
     if (rt_patch_enabled(xcx_rate)) {
         xcx_words = (_Atomic uint32_t *)((uint8_t *)rt_patch_page() + 0x40);
         xcx_rate_store(60, 60);

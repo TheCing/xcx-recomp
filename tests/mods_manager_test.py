@@ -3,15 +3,21 @@
     python tests/mods_manager_test.py
 """
 import hashlib
+import json
 import io
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
+import tracemalloc
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -26,7 +32,15 @@ HAND_PLACED = ('Unburger Patch/romfs/bdat/a.bdat',
                '0100453019AA8000/romfs/d.bin',
                'romfs/e.bin',
                'Loader Mod/Loader Mod/romfs/mod/f.bin',
-               'good/romfs/g.bin')
+               'good/romfs/g.bin',
+               # what the game reads from the mod's own folder, beside the romfs folder: moved to mods/<id>/ with it
+               'Uncensor/atmosphere/contents/0100453019AA8000/mod.json',
+               'Loader Mod/Loader Mod/Mod.JSON', 'Loader Mod/Loader Mod/Cheats/EC4ED46BBC4A9EBB.txt',   # any case
+               'Loader Mod/Loader Mod/Minimap/1_2.dds', 'Loader Mod/Loader Mod/MapScreen/1_2.dds',
+               'Loader Mod/Loader Mod/Collectopedia/items/a.dds',
+               'atmosphere/contents/0100453019AA8000/mod.json', 'good/mod.json',
+               # a name already at the top stays; the one beside the romfs folder is left where it was
+               'Keep Top/mod.json', 'Keep Top/Keep Top/romfs/k.bin', 'Keep Top/Keep Top/mod.json')
 NOT_MODS = ('Readme Only/readme.txt', 'Two/a/romfs/x', 'Two/b/romfs/y', 'Other/0100000000010000/romfs/z',
             'Lua Mod/mod.ini', 'mod.zip', '.install-x/romfs/q',
             # folders of cheats only (runtime/cheats.c reads them for the Cheats tab): no note in either mods manager
@@ -116,28 +130,207 @@ class ModsTest(unittest.TestCase):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(b'x')
 
+    # ---- mods that need a capability (mod.json "requires"; the game's side: tests/mod_state_test.py)
+
+    def needy(self, mid, manifest, on=True):
+        self.put(f'{mid}/romfs/bdat/a.bdat')
+        (self.dest / 'mods' / mid / 'mod.json').write_text(manifest, encoding='utf-8')
+        if on:
+            mods.set_enabled(self.dest, mid, True)
+
+    def caps(self, text):
+        (self.dest / 'mods' / mods.CAPABILITIES).write_text(text, encoding='utf-8')
+
+    def states(self, index=(), lang='en'):
+        catalog = json.loads((ROOT / 'installer' / 'text' / f'{lang}.json').read_text(encoding='utf-8'))
+        cat = lambda key, **params: catalog[key].format(**params)
+        return {r['id']: mods.state_text(cat, r) for r in mods.status(self.dest, list(index))}
+
+    def test_a_mod_that_needs_a_capability_says_so(self):
+        self.needy('needy', '{"id": "needy", "requires": ["globe", "tides"]}')
+        self.needy('resting', '{"requires": ["globe"]}', on=False)
+        self.needy('plain', '{"id": "plain", "requires": []}')
+        self.needy('broken', '{"requires": "globe"}')
+        # the game never ran (or a build from before capabilities.txt): what each needs, not whether the build has it
+        self.assertEqual(self.states(), {
+            'needy': 'On. Needs: globe, tides', 'resting': 'Off. Needs: globe', 'plain': 'On',
+            'broken': 'On. The requires list in its mod.json is not a list of names'})
+        # the game wrote what it registered: on but left out, in the words of the F1 Mods tab
+        self.caps('# what the build registered\nglobe on\ntides off\n')
+        self.assertEqual(self.states(), {
+            'needy': 'On, not loaded: needs tides', 'resting': 'Off', 'plain': 'On',
+            'broken': 'On, not loaded: the requires list in its mod.json is not a list of names'})
+        self.caps('globe on\ntides on\n')
+        self.assertEqual(self.states()['needy'], 'On')
+        self.caps('# a build that registers none\n')
+        self.assertEqual(self.states()['needy'], 'On, not loaded: needs globe, tides')
+        self.assertEqual(self.states(lang='ru')['needy'], 'Включён, не загружен: нужно globe, tides')
+
+    def test_an_update_shows_under_the_requirement(self):
+        self.needy('needy', '{"requires": ["globe"]}')
+        (self.dest / 'mods' / 'needy' / 'library.ini').write_text('version = 1\n', encoding='utf-8')
+        self.caps('globe off\n')
+        entry = {'id': 'needy', 'name': 'Needy', 'kind': 'romfs', 'version': '2', 'url': 'https://example.invalid/a.zip'}
+        self.assertEqual(self.states([entry])['needy'], 'On, not loaded: needs globe; Update available')
+
+    def test_parts_say_what_they_need_on_their_own_rows(self):
+        self.needy('isle.full', '{"requires": ["globe"]}')
+        self.needy('isle.extra', '{}')
+        self.caps('')
+        entry = {'id': 'isle', 'name': 'Isle', 'kind': 'romfs', 'version': '',
+                 'parts': [{'id': 'full', 'name': 'Full'}, {'id': 'extra', 'name': 'Extra'}]}
+        row = mods.status(self.dest, [entry])[0]
+        self.assertEqual({p['mid']: p['needs'] for p in row['parts']},
+                         {'isle.full': {'names': 'globe', 'bad': False, 'known': True}, 'isle.extra': None})
+        self.assertNotIn('needs', row)
+
+    def test_lua_mods_and_mods_without_mod_json_need_nothing(self):
+        self.put('plain/romfs/x.bin', 'luamod/mod.ini')
+        (self.dest / 'mods' / 'luamod' / 'mod.json').write_text('{"requires": ["globe"]}', encoding='utf-8')
+        rows = {m['id']: m for m in mods.installed(self.dest)}
+        self.assertIsNone(rows['plain']['needs'])
+        self.assertNotIn('needs', rows['luamod'])   # the requirement check is the game-file mods' (romfs_mods.c)
+
+    def test_a_capabilities_file_older_than_the_game_is_not_used(self):
+        # the game rewrites it at each start: one older than the exe is from another build (an update not yet started,
+        # or an older release that never writes it)
+        self.needy('needy', '{"requires": ["globe"]}')
+        self.caps('globe off\n')
+        exe = self.dest / mods.GAME_EXE
+        exe.write_bytes(b'x')
+        caps = self.dest / 'mods' / mods.CAPABILITIES
+        os.utime(caps, (exe.stat().st_mtime - 60,) * 2)
+        self.assertEqual(self.states()['needy'], 'On. Needs: globe')
+        os.utime(caps, (exe.stat().st_mtime + 60,) * 2)   # the game started since
+        self.assertEqual(self.states()['needy'], 'On, not loaded: needs globe')
+
+    def test_a_capabilities_file_from_the_future_is_not_used(self):
+        # not one the game wrote at its last start, and it would stay newer than every exe installed after it
+        self.needy('needy', '{"requires": ["globe"]}')
+        self.caps('globe on\n')
+        caps = self.dest / 'mods' / mods.CAPABILITIES
+        os.utime(caps, (time.time() + 3600,) * 2)
+        self.assertEqual(self.states()['needy'], 'On. Needs: globe')
+        os.utime(caps, (time.time(),) * 2)
+        self.assertEqual(self.states()['needy'], 'On')
+
+    def test_only_regular_files_of_a_sane_size_are_read(self):
+        # the window lists the mods whatever is in the files' places: nothing is opened that could block or fill memory
+        self.needy('needy', '{"requires": ["globe"]}')
+        root = self.dest / 'mods'
+        caps = root / mods.CAPABILITIES
+        line = b'globe on\n'
+        caps.write_bytes(line + b'#' * (mods.CAPABILITIES_MAX - 1 - len(line)))
+        self.assertEqual(mods.read_capabilities(root), {'globe': True})
+        caps.write_bytes(line + b'#' * (mods.CAPABILITIES_MAX - len(line)))   # one byte more
+        self.assertIsNone(mods.read_capabilities(root))
+        self.assertEqual(self.states()['needy'], 'On. Needs: globe')
+        manifest = root / 'needy' / 'mod.json'
+        size = manifest.stat().st_size
+        self.assertIsNotNone(mods.read_regular(manifest, size + 1))
+        self.assertIsNone(mods.read_regular(manifest, size))   # the limit itself is too big, as in plat_file_read
+        # a mod.json is read below plat_file_read's 1 GiB, and takes the memory of its own size, not of the limit
+        tracemalloc.start()
+        try:
+            self.assertEqual(mods.requires_unmet(root / 'needy', {}), (1, ['globe']))
+            self.assertLess(tracemalloc.get_traced_memory()[1], 4 << 20)
+        finally:
+            tracemalloc.stop()
+        sized = lambda n: mock.patch.object(mods.os, 'stat', return_value=mock.Mock(st_mode=stat.S_IFREG, st_size=n))
+        with mock.patch.object(mods, 'open', mock.mock_open(read_data=b'{"requires": ["globe"]}'), create=True) as opened:
+            with sized((1 << 30) - 1):
+                self.assertEqual(mods.requires_unmet(root / 'needy', {}), (1, ['globe']))
+            opened.reset_mock()
+            with sized(1 << 30):
+                self.assertEqual(mods.requires_unmet(root / 'needy', {}), (0, []))
+            opened.assert_not_called()
+        special = [Path.mkdir] + ([os.mkfifo] if hasattr(os, 'mkfifo') else [])   # a folder; on Linux a FIFO too
+        for make in special:
+            for path in (caps, manifest):
+                path.unlink()
+                make(path)
+            with mock.patch.object(mods, 'open', create=True) as opened:   # opening a FIFO would wait for a writer
+                self.assertIsNone(mods.read_capabilities(root))
+                self.assertEqual(mods.requires_unmet(root / 'needy', {}), (0, []))   # as a mod.json that is not there
+                opened.assert_not_called()
+            self.assertEqual(self.states()['needy'], 'On')
+            for path in (caps, manifest):
+                path.rmdir() if path.is_dir() else path.unlink()
+                path.write_bytes(b'x')
+
+    def test_the_capabilities_file_is_read_line_by_line(self):
+        self.put('x/romfs/a.bin')
+        self.assertIsNone(mods.read_capabilities(self.dest / 'mods'))
+        self.caps('# comment\nglobe on\ntides off\nbroken\nmoon maybe\n\n')
+        self.assertEqual(mods.read_capabilities(self.dest / 'mods'), {'globe': True, 'tides': False})
+
     def test_hand_placed_layouts(self):
         # #125: folders unpacked into mods/ as they come are moved to mods/<id>/romfs
         self.put(*HAND_PLACED)
+        (self.dest / 'mods' / 'Keep Top' / 'mod.json').write_bytes(b'top')
         notes = []
         have = {m['id']: m for m in mods.installed(self.dest, notes)}
-        self.assertEqual(sorted(have), ['good', 'loader-mod', 'romfs-mod', 'romfs-mod-2', 'romfs-mod-3',
+        self.assertEqual(sorted(have), ['good', 'keep-top', 'loader-mod', 'romfs-mod', 'romfs-mod-2', 'romfs-mod-3',
                                         'unburger-patch', 'uncensor'])
         self.assertEqual(self.files('unburger-patch'), ['bdat/a.bdat'])
         self.assertEqual(self.files('uncensor'), ['chr/b.wimdo'])
         self.assertEqual(self.files('loader-mod'), ['f.bin'])
         self.assertEqual(sorted(f for m in ('romfs-mod', 'romfs-mod-2', 'romfs-mod-3') for f in self.files(m)),
                          ['c.bin', 'd.bin', 'e.bin'])
+        mods_dir = self.dest / 'mods'
+        for rel in ('uncensor/mod.json', 'loader-mod/mod.json', 'loader-mod/cheats/EC4ED46BBC4A9EBB.txt',
+                    'loader-mod/minimap/1_2.dds', 'loader-mod/mapscreen/1_2.dds',
+                    'loader-mod/collectopedia/items/a.dds', 'romfs-mod-2/mod.json', 'good/mod.json'):
+            self.assertTrue((mods_dir / rel).is_file(), rel)
+        self.assertFalse((mods_dir / 'loader-mod' / 'Loader Mod' / 'mod.json').exists())
+        self.assertEqual((mods_dir / 'keep-top' / 'mod.json').read_bytes(), b'top')
+        self.assertTrue((mods_dir / 'keep-top' / 'Keep Top' / 'mod.json').is_file())
+        self.assertLessEqual({'cheats', 'collectopedia', 'mapscreen', 'minimap', 'mod.json'},
+                             {q.name for q in (mods_dir / 'loader-mod').iterdir()})
         self.assertEqual(have['unburger-patch']['name'], 'Unburger Patch')
         self.assertFalse(have['unburger-patch']['enabled'])
         self.assertEqual(sorted(p['folder'] for i, p in notes if i == 'mods.moved'),
-                         ['0100453019AA8000', 'Loader Mod', 'Unburger Patch', 'Uncensor', 'atmosphere', 'romfs'])
+                         ['0100453019AA8000', 'Keep Top', 'Loader Mod', 'Unburger Patch', 'Uncensor', 'atmosphere',
+                          'romfs'])
         # the next listing finds nothing to move, and the moved mod switches like any other
         again = []
         mods.installed(self.dest, again)
         self.assertEqual(again, [])
         mods.set_enabled(self.dest, 'unburger-patch', True)
         self.assertEqual((self.dest / 'mods' / 'romfs-enabled.txt').read_text(), 'unburger-patch\n')
+
+    def test_root_lists_agree(self):
+        # what the game reads from a mod's own folder: one list in Setup, the same one in the game's normalise and zip
+        text = (ROOT / 'runtime' / 'mod_zip.h').read_text(encoding='utf-8')
+        body = re.search(r'MOD_ROOT\[\] = \{(.*?)\};', text, re.S).group(1)
+        self.assertEqual(tuple(re.findall(r'"([^"]*)"', body)), mods.mod_layout.MOD_ROOT)
+
+    def test_failed_lift_is_retried(self):
+        # mod.json can't be moved (held open): the folder stays as it was, the note says so, and the next listing
+        # moves it all, under the folder's name
+        self.put('Region Mod/v2/romfs/bdat/a.bdat', 'Region Mod/v2/mod.json')
+        real = os.replace
+
+        def held(src, dst):
+            if Path(src).name == 'mod.json':
+                raise PermissionError(32, 'in use', str(src))
+            return real(src, dst)
+        mods.os.replace = held
+        try:
+            notes = []
+            mods.installed(self.dest, notes)
+        finally:
+            mods.os.replace = real
+        self.assertEqual([i for i, _ in notes], ['mods.skip_move_failed'])
+        self.assertTrue((self.dest / 'mods' / 'Region Mod' / 'v2' / 'romfs' / 'bdat' / 'a.bdat').is_file())
+        self.assertFalse((self.dest / 'mods' / 'region-mod').exists())
+        notes = []
+        rows = mods.installed(self.dest, notes)
+        self.assertEqual([(m['id'], m['name']) for m in rows], [('region-mod', 'Region Mod')])   # the name is kept
+        self.assertEqual([i for i, _ in notes], ['mods.moved'])
+        folder = self.dest / 'mods' / 'region-mod'
+        self.assertTrue((folder / 'mod.json').is_file())
+        self.assertEqual(self.files('region-mod'), ['bdat/a.bdat'])
 
     def test_hand_placed_skips(self):
         self.put(*NOT_MODS)
@@ -171,6 +364,40 @@ class ModsTest(unittest.TestCase):
                         str(ROOT / 'tests/mod_library_scan.c'), str(rt / 'romfs_mods.c'), str(rt / f'platform/{plat}.c'),
                         str(rt / 'platform/common.c'), str(rt / 'sha256.c'), *libs, '-o', str(exe)], check=True)
         return exe
+
+    def test_credits_list_every_library_author(self):
+        # runtime/mod_library.c, fetch_authors: the Credits tab's mod authors come from every library entry, also those
+        # only XCX Setup installs (downloaded from their own page, in parts), once each and in the library's order, on
+        # one line each; the project's own examples and entries without an author are left out
+        exe = self.scan_exe()
+        index = Path(self.tmp.name) / 'index-3.json'
+        entry = lambda id_, name, author, **more: dict(id=id_, kind='romfs', name=name, author=author, version='1', **more)
+        index.write_text(json.dumps({'format': 3, 'mods': [
+            entry('cut', 'Cut Content', 'alice', url='https://example.invalid/a.zip', sha256='0' * 64, size=1),
+            entry('tweaks', 'Tweaks', 'bob', download='manual', parts=[{'id': 'all', 'name': 'All'}]),
+            entry('hello', 'Hello workshop', 'XCX Recomp'),
+            entry('cut2', 'Cut Content', 'alice'),
+            entry('more', 'More Tweaks', 'bob'),
+            entry('anon', 'Nobody', ''),
+            entry('lines', 'Two\nLines', 'carol\tx'),
+        ]}), encoding='utf-8')
+        game = Path(self.tmp.name) / 'game'
+        game.mkdir()
+        env = dict(os.environ, XCX_MOD_DIR=str(game), XCX_MOD_INDEX=str(index))
+        out = subprocess.run([str(exe)], env=env, capture_output=True, text=True, encoding='utf-8',
+                             check=True).stdout.splitlines()
+        self.assertIn('authors 1', out)
+        self.assertEqual([line[7:] for line in out if line.startswith('author ')],
+                         ['alice|Cut Content', 'bob|Tweaks', 'bob|More Tweaks', 'carol x|Two Lines'])
+        index.write_text('{"format": 3, "mods": []}', encoding='utf-8')   # an empty library
+        out = subprocess.run([str(exe)], env=env, capture_output=True, text=True, encoding='utf-8',
+                             check=True).stdout.splitlines()
+        self.assertIn('authors 1', out)
+        self.assertFalse([line for line in out if line.startswith('author ')])
+        index.write_text('{"format": 9, "mods": []}', encoding='utf-8')   # a format this build doesn't know
+        out = subprocess.run([str(exe)], env=env, capture_output=True, text=True, encoding='utf-8',
+                             check=True).stdout.splitlines()
+        self.assertIn('authors -1', out)
 
     def test_game_reads_the_folder_the_same_way(self):
         # runtime/mod_library.c, normalise, on one copy and normalise here on another: the same files end up in the

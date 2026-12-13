@@ -55,13 +55,19 @@ import flags  # noqa: E402
 import mod_menu  # noqa: E402
 import coop_hooks  # noqa: E402
 import appendage  # noqa: E402
+import battle_results  # noqa: E402
 import battle_music  # noqa: E402
 import dev_warp  # noqa: E402
 import render_lists  # noqa: E402
+import file_cancel  # noqa: E402
 import load_menu  # noqa: E402
 import romfs_mods  # noqa: E402
+import avatar_hair  # noqa: E402
+import avatar_beard  # noqa: E402
 import mod_state  # noqa: E402
+import native_ui  # noqa: E402
 import regions  # noqa: E402
+import session_test  # noqa: E402
 import jumptables  # noqa: E402
 import patches  # noqa: E402
 import regs  # noqa: E402
@@ -242,20 +248,26 @@ class Emitter:
     """C for the functions of one module. starts is the set of every function start of the module."""
 
     def __init__(self, mod, starts, patched=None, reg_locals=regs.LOCALS, callee_saved=True, spins=None, mod_menu_hook=False,
-                 coop_hook=False):
+                 coop_hook=False, avatar_hair_hook=False):
         # Everything the emitted text depends on is also in the --emit-cache keys (generator_key, module_key,
         # chunk_key): a new argument goes into opts in main(), or into chunk_key.
         self.mod_menu_hook = mod_menu_hook and mod.name == "main"
         self.coop_hook = coop_hook and mod.name == "main"
+        self.avatar_hair = avatar_hair_hook and avatar_hair.verified(mod)
+        self.avatar_beard = avatar_hair_hook and avatar_beard.verified(mod)
         self.mod = mod
+        self.battle_results = battle_results.verified(mod)
         self.battle_music = battle_music.verified(mod)
         self.appendage = appendage.verified(mod)
+        self.file_cancel = file_cancel.verified(mod)
         self.load_menu = load_menu.verified(mod)
         self.dev_warp = dev_warp.verified(mod)
         self.render_lists = render_lists.verified(mod)
         self.romfs_mods = romfs_mods.verified(mod)
         self.mod_state = mod_state.verified(mod)
         self.regions = regions.verified(mod)
+        self.session_test = session_test.verified(mod)
+        self.native_ui = native_ui.verified(mod)
         self.starts = starts
         self.patched = patched or {}   # {address: (set index, [replacement words])} (recomp/patches.py)
         self.spins = spins or {}       # {spin wait back-edge: its head} (recomp/patches.py `spin`)
@@ -306,8 +318,8 @@ class Emitter:
 
     def replacements(self, a):
         """The lifted words of each alternative of the patched site a, in set order. Only the last word of an
-        alternative may branch out of it (bl, b, b.cond / cbz / tbz, ret); a word with @<index> (recomp/patches.py)
-        branches inside it and lifts as a Local."""
+        alternative may branch out of it (bl, b, b.cond / cbz / tbz, ret, br); a word with @<index>
+        (recomp/patches.py) branches inside it and lifts as a Local."""
         out = []
         for _, words in self.patched[a]:
             lifted = []
@@ -321,7 +333,7 @@ class Emitter:
                     lifted.append(self.mod.lifter.lift(w, a))
             for j, r in enumerate(lifted):
                 last = j == len(lifted) - 1
-                if r.kind != 'op' and not isinstance(r, Local) and not (last and r.kind in ('bl', 'b', 'bcond', 'ret')):
+                if r.kind != 'op' and not isinstance(r, Local) and not (last and r.kind in ('bl', 'b', 'bcond', 'ret', 'br')):
                     w = words[j]
                     raise patches.PatchError(f'{a:#x}: replacement word {w:08x} is a {r.kind}')
             out.append(lifted)
@@ -389,7 +401,8 @@ class Emitter:
                     r = words[-1]
                     if r.kind == 'bl':
                         calls.add(i)
-                    elif r.kind in ('b', 'bcond') and not isinstance(r, Local) and not entry <= r.target < end:
+                    elif r.kind == 'br' or (r.kind in ('b', 'bcond') and not isinstance(r, Local)
+                                            and not entry <= r.target < end):
                         exits.add(i)
             else:
                 effects.append(flags.effect(ins.cond if k == 'bcond' else ins.code or ''))
@@ -475,8 +488,12 @@ class Emitter:
             # An unresolved computed br re-enters the function through fb_<entry>, which switches on c->pc to any
             # instruction. A goto to a shared dispatch block inside the body instead turns every instruction into
             # a loop header, and clang's loop passes then take tens of seconds on one function.
+            if self.battle_results and battle_results.entry(mod, entry):
+                raise ValueError(f'Battle results: hook site {entry:#x} is in a function with an unresolved jump')
             if self.battle_music and battle_music.entry(mod, entry):
                 raise ValueError(f'Battle music: hook site {entry:#x} is in a function with an unresolved jump')
+            if self.file_cancel and file_cancel.entry(mod, entry):
+                raise ValueError(f'File cancel: hook site {entry:#x} is in a function with an unresolved jump')
             if self.load_menu and load_menu.entry(mod, entry):
                 raise ValueError(f'Load menu: hook site {entry:#x} is in a function with an unresolved jump')
             if self.dev_warp and dev_warp.entry(mod, entry):
@@ -487,6 +504,14 @@ class Emitter:
                 raise ValueError(f'Render lists: hook site {entry:#x} is in a function with an unresolved jump')
             if self.regions and regions.entry(mod, entry):
                 raise ValueError(f'Regions: hook site {entry:#x} is in a function with an unresolved jump')
+            if self.avatar_hair and avatar_hair.entry(mod, entry):
+                raise ValueError(f'Avatar hair: hook site {entry:#x} is in a function with an unresolved jump')
+            if self.avatar_beard and avatar_beard.entry(mod, entry):
+                raise ValueError(f'Avatar beard: hook site {entry:#x} is in a function with an unresolved jump')
+            if self.session_test and session_test.entry(mod, entry):
+                raise ValueError(f'Session test: hook site {entry:#x} is in a function with an unresolved jump')
+            if self.native_ui and native_ui.entry(mod, entry):
+                raise ValueError(f'Native UI: hook site {entry:#x} is in a function with an unresolved jump')
             fb = f'fb_{entry:x}'
             cases = ' '.join(f'case {hx(t)}: goto L_{t:x};' for t in range(entry, end, 4))
             redispatch = f'{MUSTTAIL} {fb}(c);'
@@ -498,9 +523,13 @@ class Emitter:
         else:
             redispatch = f'{MUSTTAIL} rt_dispatch(c);'
             out = [f'void {fname(entry)}(Cpu *c) {{', f'    FN_ENTER({hx(entry)});']
+            if self.battle_results and (hook := battle_results.entry(mod, entry)):
+                out.append('    ' + hook)
             if self.battle_music and (hook := battle_music.entry(mod, entry)):
                 out.append('    ' + hook)
             if self.appendage and (hook := appendage.entry(mod, entry)):
+                out.append('    ' + hook)
+            if self.file_cancel and (hook := file_cancel.entry(mod, entry)):
                 out.append('    ' + hook)
             if self.load_menu and (hook := load_menu.entry(mod, entry)):
                 out.append('    ' + hook)
@@ -511,6 +540,14 @@ class Emitter:
             if self.mod_state and (hook := mod_state.entry(mod, entry)):
                 out.append('    ' + hook)
             if self.regions and (hook := regions.entry(mod, entry)):
+                out.append('    ' + hook)
+            if self.avatar_hair and (hook := avatar_hair.entry(mod, entry)):
+                out.append('    ' + hook)
+            if self.avatar_beard and (hook := avatar_beard.entry(mod, entry)):
+                out.append('    ' + hook)
+            if self.session_test and (hook := session_test.entry(mod, entry)):
+                out.append('    ' + hook)
+            if self.native_ui and (hook := native_ui.entry(mod, entry)):
                 out.append('    ' + hook)
             if fp.used:
                 out.append('    ' + fp.decl())
@@ -568,6 +605,8 @@ class Emitter:
                 return f'if ({fx(i, r.cond)}) {{ {jump(r.target, i)} }}'
             if r.kind == 'ret':
                 return f'{spill}return;'
+            if r.kind == 'br':   # a replacement's last word only: through rt_dispatch, as an unlisted br
+                return f'{publish(i)}{spill}c->pc = {r.target}; {MUSTTAIL} rt_dispatch(c);'
             raise patches.PatchError(f'{a:#x}: patched instruction is a {r.kind}')
 
         def patch(i, ins, a):
@@ -591,7 +630,7 @@ class Emitter:
                         text += f' {local}{len(words)}:;'
                 else:
                     text = ' '.join(one(i, r, a, None, out) for r in words)
-                if on_f and words[-1].kind not in ('b', 'ret'):
+                if on_f and words[-1].kind not in ('b', 'br', 'ret'):
                     text += f' {out}'
                 line += f' if (rt_patch_on[{k}]) {{ {text} }} else'
             self.uses_patches = True
@@ -662,9 +701,13 @@ class Emitter:
                 emit(i, '    ' + op(i, ins.code))
                 if self.romfs_mods and (hook := romfs_mods.after(mod, a)):
                     emit(i, '    ' + hook)   # read and written through the register planner, like the op
+                if self.avatar_hair and (hook := avatar_hair.after(mod, a)):
+                    emit(i, '    ' + hook)
                 if self.mod_state and (hook := mod_state.after(mod, a)):
                     emit(i, '    ' + hook)
                 if self.regions and (hook := regions.after(mod, a)):
+                    emit(i, '    ' + hook)
+                if self.avatar_beard and (hook := avatar_beard.after(mod, a)):
                     emit(i, '    ' + hook)
             elif k == 'trap':
                 emit(i, f'    {spill}{fx(i, ins.code)}')
@@ -754,6 +797,12 @@ def chunk_text(name, number, emitter, fns):
     for include in sorted({include for callback, include in coop_hooks.SESSION_SERVICE_SITES.values()
                            if any(callback + '(' in s for s in body)}):
         hook_header += f'#include "{include}"\n'
+    if any('creator_ui_' in s for s in body):
+        hook_header += '#include "creator_ui.h"\n'
+    if any('avatar_hair_' in s for s in body):
+        hook_header += '#include "avatar_hair.h"\n'
+    if any('avatar_beard_' in s for s in body):
+        hook_header += '#include "avatar_beard.h"\n'
     return (header(f'{name} chunk {number:04d}') + '#include "cpu.h"\n#include "simd.h"\n' + hook_header + '\n' + protos + '\n'
             + '\n\n'.join(body) + '\n')
 
@@ -899,7 +948,8 @@ def emit(tasks, jobs, init_args, on_result):
                   f'worker{"s" * (jobs > 1)}', file=sys.stderr, flush=True)
 
 
-def table_text(name, addrs):
+def table_text(name, addrs, beard_hooks=False):
+    """The module's function table; for main lifted with the Mustache and Beard hooks also avatar_beard.TABLE_TEXT."""
     lines = [header(f'{name} function table'), '#include "cpu.h"\n\n']
     lines += [f'void {fname(a)}(Cpu *c);\n' for a in addrs]
     lines.append(f'\nconst uint64_t {name}_fn_addrs[] = {{\n')
@@ -907,6 +957,8 @@ def table_text(name, addrs):
     lines.append(f'\n}};\nconst GuestFn {name}_fn_ptrs[] = {{\n')
     lines.append(',\n'.join(fname(a) for a in addrs))
     lines.append(f'\n}};\nconst uint64_t {name}_fn_count = {len(addrs)};\n')
+    if beard_hooks:
+        lines.append(avatar_beard.TABLE_TEXT)
     return ''.join(lines)
 
 
@@ -1013,13 +1065,16 @@ def main():
                     help='reload X19-X29 and SP after every call too, instead of trusting AAPCS64 (slower; for '
                          'telling a broken callee from a generator bug)')
     ap.add_argument("--mod-menu-hook", action="store_true", help="validated XCX 2.0.0 registered Online-child insertion")
+    ap.add_argument('--avatar-hair-hook', action='store_true',
+                    help='validated XCX 2.0.0 character creator hooks: every hairstyle of both genders on every face, the '
+                         "other gender's fitted to the head (docs/character-creator.md)")
     ap.add_argument('--emit-cache', action='store_true',
                     help=f'skip chunks whose inputs are unchanged since the last run into --out (<mod>/{EMIT_CACHE}); '
                          'for development builds that keep --out between runs')
     ap.add_argument('--coop-hook', action='store_true', help='experimental checked XCX 2.0.0 party-actor hook')
     args = ap.parse_args()
-    opts = {'reg_locals': args.reg_locals, 'callee_saved': not args.no_callee_saved_trust,
-            'mod_menu_hook': args.mod_menu_hook, 'coop_hook': args.coop_hook}
+    opts = {'reg_locals': args.reg_locals, 'callee_saved': not args.no_callee_saved_trust, 'mod_menu_hook': args.mod_menu_hook,
+            'coop_hook': args.coop_hook, 'avatar_hair_hook': args.avatar_hair_hook}
     # recomp/coop_hooks.py reads two build settings from the environment (XCX_BUILD_OFFLINE_OPENING and
     # XCX_BUILD_OPENING_TRACE); they change the emitted text, so they join the options in the --emit-cache key.
     coop_env = (coop_hooks.OFFLINE_OPENING, coop_hooks.OPENING_TRACE) if args.coop_hook else None
@@ -1041,6 +1096,7 @@ def main():
     write_layout(mods, args.out)
     write_if_changed(args.out / 'mod_menu_config.h', '// ' + GENERATED_MARKER + '\n#pragma once\n#define MOD_MENU_HOOKS ' + str(int(args.mod_menu_hook)) + '\n')
     table = patches.load(args.patches, mods) if args.patches else patches.Table()
+    file_cancel.validate_patches(table)
     if args.coop_hook:
         coop_hooks.validate_patches(table)
     load_menu.validate_patches(table)
@@ -1049,10 +1105,18 @@ def main():
     romfs_mods.validate_patches(table)
     render_lists.validate_patches(table)
     regions.validate_patches(table)
+    session_test.validate_patches(table)
+    native_ui.validate_patches(table)
     if args.mod_menu_hook:
         mod_menu.validate_patches(table)
+    if args.avatar_hair_hook:
+        avatar_hair.validate_patches(table)
+        avatar_beard.validate_patches(table)
     write_if_changed(args.out / 'patches.h', patches.header_text(table, GENERATED_MARKER))
     want = args.modules.split(',')
+    if args.avatar_hair_hook and 'main' not in want:
+        print('avatar beard: main is not in --modules: main_table.c keeps what the last lift of main wrote about the '
+              'Mustache and Beard hooks', file=sys.stderr, flush=True)
     unknown = set(want) - {n for n, _, _ in mods}
     if unknown:
         raise SystemExit(f'not in {args.exefs}: {", ".join(sorted(unknown))}')
@@ -1066,6 +1130,11 @@ def main():
         t = time.perf_counter()
         path = args.exefs / name
         mod = Module(name, path, base, 'c')
+        # runtime/romfs_mods.c serves a facial hair head mod only in a build whose main_table.c says it has the hooks
+        beard_hooks = args.avatar_hair_hook and name == 'main' and avatar_beard.verified(mod)
+        if args.avatar_hair_hook and name == 'main' and not beard_hooks:
+            print('avatar beard: main is not the verified 2.0.0 build: no Mustache and Beard hooks, and facial hair head '
+                  'mods are not served', file=sys.stderr, flush=True)
         patches.check(table, mod, name)
         starts, dstats = discover(mod, patches.call_targets(table, name, base))
         est = estimate_sizes(mod, starts)
@@ -1088,7 +1157,7 @@ def main():
         starts_abs[name] = abs_starts
         info[name] = {'base': base, 'lo': mod.lo, 'hi': mod.hi, 'emitted': abs_starts[:n].tolist(),
                       'chunks': len(chunks), 'discover': dstats, 'discover_seconds': time.perf_counter() - t,
-                      'moddir': moddir}
+                      'moddir': moddir, 'beard_hooks': beard_hooks}
         print(f'{name}: {dstats["functions"]} functions ({dstats["seeds"]} seeds, {dstats["rounds"]} rounds), '
               f'{len(chunks)} chunks, discovery {time.perf_counter() - t:.1f}s', file=sys.stderr, flush=True)
         del mod
@@ -1160,7 +1229,7 @@ def main():
             stats.update(r['stats'])
             unsupported.update(r['unsupported'])
         t = time.perf_counter()
-        table_written = write_if_changed(moddir / f'{name}_table.c', table_text(name, d['emitted']))
+        table_written = write_if_changed(moddir / f'{name}_table.c', table_text(name, d['emitted'], d['beard_hooks']))
         removed = remove_stale(moddir, name, d['chunks'], errors)
         manifest = {
             'module': name,

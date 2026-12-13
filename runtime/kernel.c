@@ -8,10 +8,9 @@
 // Cpu. The SDK's nn::os runs as lifted code; only the kernel under it is the host. Every wait hangs on one global lock
 // G with one condition variable per thread; wake order is the kernel's: lower priority value first, then first come.
 // Semantics follow the public Horizon kernel (KConditionVariable, KAddressArbiter, KSynchronization).
-#ifdef _WIN32
-#define __USE_MINGW_SETJMP_NON_SEH   // setjmp(b) = _setjmp(b, NULL): longjmp restores registers, no SEH unwinding
+#ifndef _WIN32
+#include <setjmp.h>   // ExitThread on Linux (exit_now)
 #endif
-#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -80,7 +79,9 @@ struct RtThread {
     uint64_t cseq;
     RtThread *cnext;
     uint8_t *tlr, *tls;
-    jmp_buf exit_jmp;          // the thread start; ExitThread longjmps to it
+#ifndef _WIN32
+    jmp_buf exit_jmp;          // the thread start; ExitThread longjmps to it (Linux)
+#endif
     // fibers
     PlatFiber *base_fiber;     // the host thread as a host fiber, after the first switch
     Fiber *fiber;              // current guest fiber, NULL on the thread's own context
@@ -1206,8 +1207,9 @@ static void dump_host_stack(uint32_t tid) {
 static void dump_host_stack(uint32_t tid) { (void)tid; }
 #endif
 
+static const char *const wk[] = {"none", "lock", "condvar", "address", "sync"};   // RtThread wkind, for the dumps
+
 void kern_hang_dump(void) {
-    static const char *const wk[] = {"none", "lock", "condvar", "address", "sync"};
     static const char *const st[S_N] = {"off", "run", "core", "host", "sleep", "sync", "condvar", "lock", "address"};
     char d[128];
     lock();
@@ -1239,6 +1241,54 @@ void kern_hang_dump(void) {
         }
     }
     unlock();
+}
+
+// The freeze report (main.c rt_freeze_report): each guest thread's state, the object it waits on and where it is, one
+// line each through out, read without stopping anything. The kernel lock is tried for 2 s, not waited for: a freeze
+// inside the kernel may hold it, and the report must not freeze too. 0 when it couldn't be taken. The lines are
+// formatted under the lock and written after it, so a game that recovers mid-report doesn't wait on the report's file
+// and log writes.
+#define FREEZE_LINE 640
+int kern_freeze_dump(void (*out)(const char *line)) {
+    int held = 0;
+    for (int i = 0; i < 200 && !(held = plat_mutex_trylock(&G)); i++) plat_sleep_ms(10);
+    if (!held) {
+        out("  (the kernel lock stayed held for 2 s: the guest threads can't be listed safely)\n");
+        return 0;
+    }
+    size_t count = 0;
+    for (RtThread *t = g_all; t; t = t->all) count += !t->exited;
+    char *lines = malloc(count * FREEZE_LINE + 1);   // NULL: each line goes out under the lock instead
+    size_t used = 0;
+    char line[FREEZE_LINE], pc[160], lr[160], en[160];
+    for (RtThread *t = g_all; t; t = t->all) {
+        if (t->exited) continue;
+        const Cpu *c = t->cur ? t->cur : t->cpu;
+        // t->st is kept only under XCX_TRACE=sched: the wait itself says what the thread is blocked on
+        int n = snprintf(line, sizeof line, "  thread %#x%s p%d core %d host thread %u: ", t->handle,
+                         t->is_main ? " (main)" : t == g_render ? " (render)" : "", t->prio, t->cur_core, t->tid);
+        if (n < (int)sizeof line)
+            n += t->wkind == W_NONE
+                     ? snprintf(line + n, sizeof line - (size_t)n, "no guest wait (running, sleeping or in a host call)")
+                     : snprintf(line + n, sizeof line - (size_t)n, "waits on %s addr %#llx key %#llx obj %#llx",
+                          (unsigned)t->wkind < 5 ? wk[t->wkind] : "?", (unsigned long long)t->waddr,
+                          (unsigned long long)t->wkey, (unsigned long long)t->wobj);
+        if (n < (int)sizeof line)
+            snprintf(line + n, sizeof line - (size_t)n, "\n    entry %s\n    pc %s\n    lr %s\n",
+                     ldr_describe(t->entry, en, sizeof en), c ? ldr_describe(c->pc, pc, sizeof pc) : "-",
+                     c ? ldr_describe(c->x[30], lr, sizeof lr) : "-");
+        size_t len = strlen(line);   // cut at FREEZE_LINE: still one line per thread
+        if (len && line[len - 1] != '\n') {
+            if (len > sizeof line - 2) len = sizeof line - 2;
+            line[len] = '\n', line[len + 1] = 0;
+        }
+        if (lines && used < count) memcpy(lines + used++ * FREEZE_LINE, line, FREEZE_LINE);
+        else out(line);
+    }
+    unlock();
+    for (size_t i = 0; i < used; i++) out(lines + i * FREEZE_LINE);
+    free(lines);
+    return 1;
 }
 
 void kern_sched_report(uint64_t frame) {
@@ -1455,7 +1505,7 @@ static void thr_free(RtThread *t) {   // holding G; t has exited and its handle 
     free(t);
 }
 
-// The end of every guest thread, on its own host context after the unwind: give the core up, signal the thread
+// The end of every guest thread, on its own host context (not a guest fiber's): give the core up, signal the thread
 // object, free it if its handle is already closed. t is not touched after the unlock.
 static void thread_finish(RtThread *t) {
     if (t->base_fiber) plat_fiber_unself();
@@ -1472,10 +1522,25 @@ static void thread_finish(RtThread *t) {
     unlock();
 }
 
-// ExitThread: back to the thread start with a non-unwinding longjmp; no SEH unwinding through lifted frames.
-// (__builtin_setjmp is not usable: on Win64 LLVM saves the frame address, which is not rbp when the frame register
-// is offset, and the landing code then reads its locals through the wrong base.)
+// ExitThread leaves the lifted frames without unwinding them: nothing on the host stack above the thread start needs to
+// run, and no unwinder walks lifted frames.
+#ifdef _WIN32
+// Windows: finish the thread right here and end the host thread (plat_thread_exit). A longjmp back to the thread start
+// fails there. The CRT's longjmp from a jmp_buf without an SEH frame (_setjmp(b, NULL)) is a fail-fast in ucrtbase
+// (0xc0000409) whenever Control Flow Guard is on for the process, which Exploit protection can force for any exe
+// (issue #310); it does not unwind a hardware shadow stack either. With an SEH frame the CRT unwinds through the
+// lifted frames. (__builtin_setjmp is not usable: on Win64 LLVM saves the frame address, which is not rbp when the
+// frame register is offset, and the landing code then reads its locals through the wrong base.)
+static __attribute__((noreturn)) void exit_now(RtThread *t) {
+    thread_finish(t);
+    plat_thread_exit();
+}
+#define EXIT_POINT(t) 1
+#else
+// Linux: back to the thread start with a longjmp, which restores registers and unwinds nothing.
 static __attribute__((noreturn)) void exit_now(RtThread *t) { longjmp(t->exit_jmp, 1); }
+#define EXIT_POINT(t) (!setjmp((t)->exit_jmp))
+#endif
 
 // The calling host thread, for ap_try (XCX_ASYNC_PREEMPT) and dg_sample (XCX_CORE_DIAG).
 static PlatIntr *ap_open_self(void) {
@@ -1498,7 +1563,7 @@ static void thread_main(void *p) {
     unlock();
     Cpu *c = t->cpu;
     c->sp = t->stack_top & ~15ull;
-    if (!setjmp(t->exit_jmp)) {
+    if (EXIT_POINT(t)) {
         rt_call(c, t->entry, 1, t->arg);
         char d[128];
         rt_fatal("guest thread %#x: entry %s returned (Horizon threads end with ExitThread)", t->handle,
@@ -1559,7 +1624,7 @@ static void guest_main(void *p) {
     Cpu *c;
     rt_fast_cores();
     kern_main_thread(&c);
-    if (!setjmp(tcur->exit_jmp)) fn(c);
+    if (EXIT_POINT(tcur)) fn(c);
     thread_finish(tcur);
     return;
 }

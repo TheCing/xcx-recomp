@@ -34,7 +34,7 @@
 #include "nvn_api.h"
 #include "vk.h"
 #include "vk_exec.h"
-#include "vk_dlss.h"
+#include "vk_upscale.h"
 
 #define FLOW_MAX 20000
 #define OBJ_MIN 0.25f   // final and camera vectors differ by more than this (render pixels): an object pixel

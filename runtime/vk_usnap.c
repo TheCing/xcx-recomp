@@ -83,7 +83,7 @@ static Arena *arena_get(uint64_t need) {
     a = calloc(1, sizeof *a);
     if (!a) rt_fatal("vk_usnap: out of memory");
     a->size = need < ARENA_MIN ? ARENA_MIN : (need + (1u << 20) - 1) & ~(uint64_t)((1u << 20) - 1);
-    // TRANSFER_SRC: vk_dlss.c camera_history copies the camera block out of an arena.
+    // TRANSFER_SRC: vk_upscale.c camera_history copies the camera block out of an arena.
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = a->size,
                              .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
     // Device-local through the BAR when the device has it (the GPU reads constants on every draw), else host memory.
@@ -342,7 +342,7 @@ int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferI
     return 1;
 }
 
-// The snapshot's copy of [addr, addr+n) for the CPU to read (vk_dlss.c reads the scene camera, vk_mvprev.c last
+// The snapshot's copy of [addr, addr+n) for the CPU to read (vk_upscale.c reads the scene camera, vk_mvprev.c last
 // frame's object blocks), NULL when this submission has none. It reads the host copy (Arena.cpu).
 const uint8_t *vk_usnap_bytes(uint64_t addr, uint64_t n) {
     if (!U.on || !n) return NULL;

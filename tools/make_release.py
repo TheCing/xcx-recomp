@@ -133,36 +133,52 @@ def fetch(name):
     url, want = PINS[name]
     DL.mkdir(parents=True, exist_ok=True)
     path = DL / Path(url.split('?')[0]).name.replace('%7E', '~')
-    if name in ('tcl-linux-src', 'tk-linux-src'):
-        path = DL / f'{name}-9.0.4.tar.gz'   # upstream archives have identical basenames
     if name == 'libvpx-src':
         path = DL / 'libvpx-1.17.0.tar.gz'
-    if not path.is_file():
+    # A cached file that does not match the pin is downloaded again: a cache restored from before a pin changed
+    # (CI's restore-keys, a local release-dl) holds the old file. The new download must match the pin.
+    got = sha256_file(path) if path.is_file() else None
+    if got is not None and got != want:
+        print(f'{path.name}: the cached file does not match its pin; downloading it again')
+        got = None
+    if got is None:
         print(f'download {url}')
         with urllib.request.urlopen(url) as r, open(path, 'wb') as f:
             shutil.copyfileobj(r, f)
-    got = sha256_file(path)
+        got = sha256_file(path)
     if got != want:
         sys.exit(f'{path}: sha256 {got}, pinned {want}')
     return path
 
 
+def stamp_holds(stamp, pin):
+    """Whether an unpacked tree's stamp names this pin. A tree whose stamp names another pin, or none, is unpacked
+    again, so a pin change reaches toolchain/release-work as well as release-dl."""
+    try:
+        return stamp.read_text().strip() == pin
+    except OSError:
+        return False
+
+
 def unpack(name, member_filter=None):
-    """Extract a pinned archive into toolchain/release-work/<name> (once) and return that directory."""
+    """Extract a pinned archive into toolchain/release-work/<name> (once per pin) and return that directory.
+    member_filter: takes a member's path inside the archive, returns whether to extract it. The stamp names the pin
+    only, so a changed filter reaches a tree unpacked before only with a new pin."""
     dest = WORK / name
-    stamp = dest / '.unpacked'
-    if stamp.is_file():
+    stamp, want = dest / '.unpacked', PINS[name][1]
+    if stamp_holds(stamp, want):
         return dest
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True)
     path = fetch(name)
     if path.suffix == '.zip':
         with zipfile.ZipFile(path) as z:
-            z.extractall(dest)
+            z.extractall(dest, [n for n in z.namelist() if member_filter is None or member_filter(n)])
     else:
         with tarfile.open(path) as t:
-            t.extractall(dest, filter='data')
-    stamp.write_text('')
+            members = [m for m in t.getmembers() if member_filter is None or member_filter(m.name)]
+            t.extractall(dest, members=members, filter='data')
+    stamp.write_text(want)
     return dest
 
 
@@ -589,6 +605,24 @@ def prove(out):
         print(f'{probe}: exit {r.returncode}: {tail}')
         if r.returncode:
             failed.append(probe)
+    import mitigated_run   # Windows only (ctypes.wintypes)
+    # The kernel probe again with the mitigations Exploit protection can force on a player's xcx.exe (issue #310): its
+    # ExitThread test ends guest threads the way the game's threads end. A policy this PC refuses or does not
+    # enforce (shadow stacks need a CPU with CET) is reported as not run, never as passed.
+    for policy in mitigated_run.POLICIES:
+        try:
+            code, text = mitigated_run.run([chk / 'xcx.exe', '--probe-kernel'], policy, cwd=chk, env=clean_env(chk))
+        except mitigated_run.NotApplied as e:   # reported, not counted as passed
+            print(f'--probe-kernel under {policy}: not run here: {e}')
+            continue
+        except TimeoutError as e:
+            print(f'--probe-kernel under {policy}: {e}')
+            failed.append(f'--probe-kernel under {policy}')
+            continue
+        tail = (text.strip().splitlines() or [''])[-1]
+        print(f'--probe-kernel under {policy}: exit {code:#x}: {tail}')
+        if code:
+            failed.append(f'--probe-kernel under {policy}')
     if failed:
         sys.exit(f'probes failed: {failed}')
 

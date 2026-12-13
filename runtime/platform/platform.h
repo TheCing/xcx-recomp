@@ -33,6 +33,20 @@ void plat_thread_join(PlatThread *t);     // waits for fn to return, then frees 
 // Waits at most ns for fn to return: 1 when it did (t is freed), 0 when it still runs (t stays valid).
 int plat_thread_join_ns(PlatThread *t, uint64_t ns);
 void plat_thread_detach(PlatThread *t);   // frees t; the thread runs on
+// The threads plat_thread_new* started that still run (at most PLAT_THREAD_REG): their ids (plat_thread_id) and
+// names, for the freeze report. Returns how many were written; *unlisted (may be NULL) gets how many running threads
+// found the list full when they started.
+#define PLAT_THREAD_REG 256
+int plat_thread_list(uint32_t *ids, char (*names)[32], int max, int *unlisted);
+// The return addresses of another thread of this process, innermost first (Windows): its registers and stack are copied
+// while it is suspended, and the copy is unwound after it runs on. 0 when it can't be read, or where the platform has no
+// way (Linux). One caller at a time (the freeze report): the copy is a static buffer.
+int plat_thread_stack(uint32_t tid, uintptr_t *frames, int max);
+#ifdef _WIN32
+// Ends the calling thread (one plat_thread_new* started) at once, without unwinding its stack; plat_thread_join
+// returns. Windows only: pthread_exit unwinds, so kernel.c exit_now longjmps to the thread start on Linux.
+_Noreturn void plat_thread_exit(void);
+#endif
 // Restricts t (NULL: the calling thread) to the logical processors in mask (bit n = processor n of the first group).
 // Returns the previous mask, 0 on failure.
 uint64_t plat_thread_affinity(PlatThread *t, uint64_t mask);
@@ -223,6 +237,9 @@ _Noreturn void plat_reexec(void);
 int plat_start_copy(const char *set, const char *const *drop);
 // Waits up to ms for process pid to end; 1 when it has (or there is no such process), 0 when it still runs.
 int plat_wait_process_exit(uint32_t pid, uint32_t ms);
+// When process pid was started, in seconds since 1970 (UTC); -1 when no such process runs. A process id is reused soon
+// after its process ends, so its start time tells whether a running pid is still the same process.
+int64_t plat_process_start_time(uint32_t pid);
 
 // A crash goes to fn, which reports it and must end the process. The write-fault hook above runs first.
 // - A fault in this executable's own code (an access violation, an illegal instruction, a division by zero, a stack
@@ -259,8 +276,23 @@ void plat_aligned_free(void *p);
 
 // ---- process
 _Noreturn void plat_exit(int code);       // ends the process at once: other threads stop, no atexit handlers run
+void plat_exit_hook(void (*fn)(void));   // fn runs in every plat_exit (main.c: the run marker goes), and when
+                                        // the OS ends the process on purpose (Ctrl+C, console closed, log-off,
+                                        // SIGHUP)
+void plat_exit_hook_run(void);           // runs fn now: the OS is about to end the process (WM_ENDSESSION)
 int plat_setenv(const char *name, const char *value);    // value NULL removes it; 1 on success
 uint32_t plat_process_id(void);
+// Ends the process at once the way the OS ends a corrupted one (Windows: __fastfail, which no exception handler sees;
+// Linux: SIGKILL), for the crash test of a run that ends without a report.
+_Noreturn void plat_fail_fast(void);
+// Ends the process at once the way another program ending it would (Windows: TerminateProcess, which leaves no record
+// in the event log; Linux: SIGKILL), for the crash test of a run ended on purpose.
+_Noreturn void plat_kill_self(void);
+// The OS's own records of how process pid (this executable) ended, written between from and to (POSIX seconds): one
+// call of line(text, ctx) per record, text without paths. Windows: the Application event log's Application Error
+// (1000), Windows Error Reporting (1001) and Application Hang (1002) entries. Returns the records found; -1 when the
+// platform keeps none the game can read (Linux) or the log can't be read.
+int plat_crash_records(uint32_t pid, int64_t from, int64_t to, void (*line)(const char *text, void *ctx), void *ctx);
 // CPU time of the process since it started (user and kernel), and wall time since it started, in ns; 0 when unknown.
 uint64_t plat_process_cpu_ns(void);
 uint64_t plat_process_uptime_ns(void);
@@ -277,6 +309,24 @@ int plat_run_self(const char *env_name, const char *env_value, char *out, size_t
 
 // ---- randomness
 int plat_random(void *out, size_t n);     // cryptographically random bytes; 1 on success
+
+// ---- UDP (udp.c). An address is an IPv4 address and a port in one number: address << 16 | port, both in host order.
+typedef struct PlatUdp PlatUdp;
+#define PLAT_UDP_LOCALHOST 0x7f000001u   // 127.0.0.1: nothing off this computer reaches a socket bound to it
+static inline uint64_t plat_udp_address(uint32_t ip4, uint16_t port) { return (uint64_t)ip4 << 16 | port; }
+// A socket bound to ip4:port (port 0: the OS picks one). NULL when it cannot be had, a port in use included.
+// `buffer`: the receive and the send buffer asked of the OS, in bytes; 0 leaves the OS's. The OS may give less (Linux:
+// at most net.core.rmem_max and wmem_max). The socket does not block, is not inherited by a child process, and on
+// Windows asks that no other program bind the same port beside it.
+PlatUdp *plat_udp_open(uint32_t ip4, uint16_t port, size_t buffer);
+uint16_t plat_udp_port(const PlatUdp *u);   // the port it is bound to
+// Sends one datagram. 1 when the OS took it; it may still be lost. 0 also when the OS has no room for it now: it
+// does not wait. Any thread.
+int plat_udp_send(PlatUdp *u, uint64_t to, const void *bytes, size_t n);
+// Waits up to ms for one datagram. Returns its length with *from set, 0 when none came in time, -1 on an error that
+// will not go away. A datagram longer than cap returns cap + 1 and is gone. One thread at a time.
+int plat_udp_recv(PlatUdp *u, uint64_t *from, void *buf, size_t cap, uint32_t ms);
+void plat_udp_close(PlatUdp *u);            // no thread is inside plat_udp_recv or plat_udp_send
 
 // ---- files. Paths are UTF-8 with either separator; each implementation converts to what the OS wants.
 int plat_file_exists(const char *path);                   // 1 for a file (not a directory)
@@ -319,6 +369,7 @@ int plat_file_set_readonly(const char *path, int on);     // sets or clears the 
 typedef struct PlatAppend PlatAppend;
 PlatAppend *plat_append_open(const char *path);           // creates or truncates path; NULL on failure
 int plat_append_write(PlatAppend *f, const void *data, size_t n);   // 1 when all n bytes landed
+void plat_append_close(PlatAppend *f);
 // Calls cb(name, ctx) for each file in dir whose name ends in ext (".in"); name has no directory part. cb returns 0 to
 // stop. Returns 0 when dir cannot be listed.
 int plat_file_list(const char *dir, const char *ext, int (*cb)(const char *name, void *ctx), void *ctx);
@@ -328,6 +379,9 @@ PlatFile *plat_file_open(const char *path);               // read-only; NULL whe
 // The same without the OS's file cache (reads go to the disk into the buffer): offsets, sizes and buffers aligned to
 // the sector size.
 PlatFile *plat_file_open_unbuffered(const char *path);
+// The same as plat_file_open, but the file may be renamed or deleted while it is open (Windows: FILE_SHARE_DELETE;
+// the open handle keeps reading the old file): for files a run keeps open that their owner may replace meanwhile.
+PlatFile *plat_file_open_shared(const char *path);
 void plat_file_close(PlatFile *f);
 // Bytes read at off (0 at or past the end of the file), -1 on an I/O error, -2 when the OS refused to write into buf
 // (a read-only page).
@@ -358,6 +412,13 @@ int plat_fs_links(const char *path);                      // the file's hard lin
 void plat_fs_sync_dir(const char *path);                  // a directory's entries to the disk, as far as the FS allows
 // cb(name, kind, size, ctx) for each entry of dir but "." and ".."; cb returns 0 to stop. The listing's error.
 int plat_fs_list(const char *dir, int (*cb)(const char *name, int kind, uint64_t size, void *ctx), void *ctx);
+// As plat_fs_list, with each entry's last write in plat_file_stat's units, and no open per file (Windows: size and date
+// come from the directory entry, which lags for a hard-linked file changed through another of its names). A listing
+// cut short by an error returns the error.
+int plat_fs_list_stat(const char *dir, int (*cb)(const char *name, int kind, uint64_t size, int64_t mtime_ns, void *ctx),
+                      void *ctx);
+// How many files this process may hold open (Linux: the soft RLIMIT_NOFILE); 0 when there is no practical limit.
+int64_t plat_open_files_max(void);
 // An existing file for reading and, with write, writing; *err (may be NULL) gets the reason on failure.
 PlatFile *plat_fs_open(const char *path, int write, int *err);
 PlatFile *plat_fs_create(const char *path, int *err);     // a new file for writing; PLAT_FS_EXISTS when there
@@ -416,6 +477,7 @@ int plat_open_folder(const char *path);                   // shows the folder in
 // in the system directories only. NULL when missing.
 void *plat_lib_open(const char *name);
 void *plat_lib_sym(void *lib, const char *name);
+void plat_lib_close(void *lib);   // NULL: nothing
 
 // ---- machine load for the performance overlay (perfmon.c's sampling thread; each call can take milliseconds). A number
 // the system does not give is -1.

@@ -1,6 +1,6 @@
 """Refuse files that look like game content, keys or generated game code.
 
-Runs in CI on every push and pull request, and locally as the pre-commit hook
+Runs in CI on every pull request, on master and on ci/ tags, and locally as the pre-commit hook
 (.githooks/pre-commit). With no arguments it checks every tracked file; with
 --staged it checks the files staged for the next commit.
 

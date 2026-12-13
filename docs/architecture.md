@@ -90,15 +90,21 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
   that meet a running job; `XCX_RENDER_LIST_DELAY_MS=<ms>` (at most 1500) makes the first five list closes on another
   thread than the render thread, once it has flipped, wait that long first. With either key the log names lists that
   close in another slot than they opened in; together they bring the crash out in some boots.
+  The same module guards the map objects' frame step (`main+0x28ac40`, run every frame through a frame listener). It
+  reads the map object manager that the render thread makes in the graphics setup queued for it at start, without the
+  null check that the game's direct readers of that manager's pointer make. When the render thread is slow to start (a
+  FIFO swapchain on a display that takes a present only every 250 ms, such as a virtual display with no monitor behind
+  it), the step can run before the manager exists and would read near address 0. An entry hook skips the step while the
+  manager is null and logs how many frames it skipped. The cost is one load per frame.
 
 ### 4. Graphics
 
 - NVN front end from MacNativeGames (`nvn_api_*.c`, `nvn_obj.h`, texture layout and deswizzle). The game records command buffers through it; nothing reaches the GPU until the game submits.
 - Vulkan 1.3 back end in place of MacNativeGames' Metal one. At `QueueSubmitCommands` the recorded NVN commands are replayed into Vulkan command buffers (`vk_exec*.c`).
 - Memory pools. Apple's unified memory let MacNativeGames use the game's pools zero-copy. The back end imports the pools as host memory (`VK_EXT_external_memory_host`). On a discrete GPU, pools bound as buffers are mirrored in device-local memory and the pages the CPU wrote (write watch, above) are uploaded before a replay; idle pool regions are made read-only so the write-watch queries skip them (`vk_memory.c`). GPU-rendered textures are written back when the CPU reads them: on a pool invalidate, on a CPU copy, and for small targets once the CPU waits for a fence (`vk_texture.c`).
-- Replay thread. `XCX_REPLAY_ASYNC=1` moves the replay off the submitting thread onto a queue at most one frame behind the game; reads of GPU results wait for the newest writer instead of draining the queue (`vk_backend.c`). It is off by default. On a Steam Deck, where the game thread's CPU work is the limit, it raises the frame rate by about 36 to 39% with the limit at 60 ([steam-deck.md](steam-deck.md)).
+- Replay thread. `replay_async = 1` (*GPU frame prep on its own thread* on the Advanced tab) moves the replay off the submitting thread onto a queue at most one frame behind the game; reads of GPU results wait for the newest writer instead of draining the queue (`vk_backend.c`). It is off by default, except in the Steam Deck's device profile: there, where the game thread's CPU work is the limit, it raises the frame rate by about 36 to 39% with the limit at 60 ([steam-deck.md](steam-deck.md)).
 - Snapshot at submit. With the replay thread a submission's mirror sync runs up to a frame after the game submitted it, when the game may already be writing the next frame's vertex and storage data; those bytes in this frame's mirror show as vertices stretched into spikes, mostly at the start of camera pans in heavy scenes. `XCX_MIRROR_COW=1` (Advanced tab, *Snapshot GPU data at submit*, a sub-row of the replay thread's; off by default, applies after a restart) reads guest memory as it was at the submit, by copy-on-write. At each submit the 64 KiB blocks (`XCX_MIRROR_COW_BLOCK`, 4 to 2048 KiB) of the mirrored pools that the last 4 replayed submissions synced are made read-only, in 2 MiB regions written within the last 8 submissions; frozen regions and those in their thaw hold are skipped. A game write to such a block first saves it, while the replay still needs it, into an arena (`XCX_MIRROR_COW_MIB`, default 256; a block met with the arena full is read live instead, and the log warns), then makes it writable. The sync reads the saved copy, or the block itself while it is still protected (`mem_cow_read`), leaving out the ranges of GPU write-backs whose fence had not signaled. Copies are dropped once the replay has recorded the last submission each covers, and regions without a fault or a new protect for 30 submissions are released. First-use copies and flushed ranges are still read live, since some bytes arrive there without write watch seeing them. It costs about 1 ms a frame in a busy scene (`memory.c` `mem_cow_protect`, `vk_memory.c` `mirror_sync`). Without mirrored pools (`XCX_MEMORY=import`, or `auto` on an integrated GPU) there is nothing to snapshot and it does nothing; the menu greys the row out there, with the reason.
-- Recorder thread. The Vulkan calls the replay makes into its command buffer are made by a thread of their own (`vk_rec.c`, after Savage Wind Recomp and LAS Recomp): each `vkCmd*` (and `vkUpdateDescriptorSetWithTemplate` of a set it binds next) copies its arguments into a packet of a ring and the recorder makes the calls in order; calls into other command buffers are made at once; the recorder also ends the command buffer, and the submit waits until it has. In the town on an RX 9070 the replay takes 17% less time on the submitting thread. `XCX_VK_RECORDER=0` makes every call on the submitting thread.
+- Recorder thread. The Vulkan calls the replay makes into its command buffer are made by a thread of their own (`vk_rec.c`, after Savage Wind Recomp and LAS Recomp): each `vkCmd*` (and `vkUpdateDescriptorSetWithTemplate` of a set it binds next) copies its arguments into a packet of a ring and the recorder makes the calls in order; calls into other command buffers are made at once; the recorder also ends the command buffer, and the submit waits until it has. In the town on an RX 9070 the replay takes 17% less time on the submitting thread. `vk_recorder = 0` (*Recorder thread* on the Advanced tab) makes every call on the submitting thread. It is off by default on AMD GPUs, except on the Steam Deck, whose device profile turns it on with the replay thread: there the replay thread is the limit, and the recorder takes New Los Angeles from 46 to 58 fps with the limit at 60 ([steam-deck.md](steam-deck.md)).
 - Uniform snapshot. The game rewrites per-object uniform blocks on other threads soon after it submits the frame
   that reads them, while the replay still records it. At the start of a submission's replay every uniform range it
   binds from CPU-written pools is copied, and the draws bind the copy (`vk_usnap.c`, after MacNativeGames'
@@ -110,9 +116,11 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
   (MacNativeGames' sites); `resolution.c` sets them from `output_res` and `render_scale` and grows the texture heap
   and the application pool to match. When the window is larger than the output, `vk_fsr.c` runs AMD FSR 1 (EASU,
   RCAS) on the present.
-- DLSS (`vk_dlss.c`, `upscaler = dlss`, read at start; ported from TotK Recomp's `vk_dlaa.c`). NVIDIA DLSS through the
-  driver's NGX core loaded at run time (no SDK code compiled in), with `nvngx_dlss.dll` next to the exe. It replaces the
-  game's FXAA draw, which is also its scaling draw: DLSS reads the post-processed light target at the scene size and
+- DLSS (`upscaler = dlss`, read at start; ported from TotK Recomp's `vk_dlaa.c`). NVIDIA DLSS through the driver's
+  NGX core loaded at run time (no SDK code compiled in), with `nvngx_dlss.dll` next to the exe. `vk_upscale.c` is the
+  part any temporal upscaler shares (the frame analysis, jitter, motion vectors, bias mask, work images and output
+  pass); `vk_dlss.c` is the NGX backend behind its `VkUpscaler` interface (`vk_upscale.h`). DLSS replaces the
+  game's FXAA draw, which is also its scaling draw: it reads the post-processed light target at the scene size and
   writes the output-sized picture the interface is drawn over (DLAA at render scale 100, upscaling below). The scene's
   draws get a sub-pixel Halton viewport jitter (full-screen draws excepted); camera motion vectors are reprojected from
   the scene depth through this and last frame's view-projection of the scene camera block (vertex c3, 0x300 bytes), in
@@ -122,15 +130,30 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
   copy taken after the frame's motion pass. A menu's model view (Ground Gear, Fashion Gear) is a G-buffer of its own and
   gets a DLAA feature at its size; its scaling draw writes colour only, so `dlss_rgb.comp` puts DLSS's picture back under
   the target's own alpha.
+- FSR 4 (`upscaler = fsr4`, read at start; `vk_ffx.c`). AMD FSR Upscaling 4 as a second backend of `vk_upscale.c`,
+  through AMD's FidelityFX C API loaded at run time from the exe's folder (no SDK header compiled in): on Windows AMD's
+  signed `amd_fidelityfx_loader_vk.dll`, which loads `amd_fidelityfx_upscaler_vk.dll` (FidelityFX SDK 2.4.0); on Linux
+  `amd_fidelityfx_upscaler_vk.so`, fsr4up-vk's native build of the same shaders and networks. `XCX_FFX_LIB` names
+  another path. At start it enables the device extensions the networks use where the GPU has them
+  (`VK_KHR_cooperative_matrix`, `VK_EXT_shader_float8`: the FP8 network on RDNA 4; `VK_KHR_compute_shader_derivatives`:
+  the INT8 ones; the library reads supported features, not enabled ones) and asks the library for its upscaler versions
+  with the device: without a 4.x version (a GPU FSR 4 does not run on) it stays off and the game keeps its FXAA. Same
+  inputs and output as DLSS: one FidelityFX context per scene and output size, created with the 4.x version, the gamma
+  encoded LDR colour as non-linear sRGB with pre-exposure 1, the jitter and motion vectors as they are (scale 1),
+  standard depth, the scene camera's near, far and field of view. The library views the images it is handed itself
+  (level 0, layer 0, no depth-stencil view), so the depth goes in as an R32F copy and the light target as a copy when it
+  is not level 0 and layer 0 of its image. The bias mask is not used as FSR's reactive mask (`XCX_FFX_MASK=1`, a test).
 - Depth of field (`bokeh`, `vk_bokeh.c`, live, off by default). As the game's scaling pass begins (before DLSS and
   FXAA read the light target), three compute passes blur what is far away: a half-size copy in linear light with a
   blur radius from each pixel's distance (the scene depth through the scene camera block's projection), a disc gather
   that keeps sharp near objects out of the blur and weighs bright taps more (bokeh), and a full-size blend that keeps
   the game's own pixels where the radius is under half a pixel, blitted back into the light target. Its scene
-  detection follows `vk_dlss_pass`; the interface is drawn later, so it stays sharp. The sky (depth exactly 1) stays
+  detection follows `vk_upscale_pass`; the interface is drawn later, so it stays sharp. The sky (depth exactly 1) stays
   sharp unless `bokeh_sky = 1`. The clouds, drawn over it without depth by one program (recognised by its guest code
   hash in `vk_exec_draw.c`), get their own row (`bokeh_clouds`): at their first draw the open render pass is ended and
   the light target copied, and copied again when the next pass begins; the difference is a cloud mask.
+- [Target lines](target-lines.md) (`target_lines`, `vk_lines.c`, live, off by default). A few triangles drawn into the
+  window image after the draw that brings the scene there and before the interface's, so the interface covers them.
 - HDR (`hdr = 1`, `vk_hdr.c`, after TotK Recomp's). The game's tonemap pass scales its r11g11b10f scene by the
   exposure gain, clamps it to 0..1 and grades it through a 16x16x16 LUT, writing back into the same image; FXAA draws
   that into the 8-bit window texture, which clips it, and the HUD goes on top. With HDR on, the tonemap's fragment
@@ -139,7 +162,10 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
   display's peak, stored in the float image. The present takes the window texture and, where it shows the scene, adds
   back what the float image holds above the SDR white (a menu or movie frame, drawn without the tonemap, stays SDR);
   a compute pass turns that into PQ code values in Rec. 2020 for an HDR10 swapchain, which FSR 1 or the blit then
-  scale; the in-game menu is drawn into an RGBA8 image and blended on at the HUD's white. Without an HDR10 surface
+  scale; the in-game menu is drawn into an RGBA8 image and blended on at the HUD's white. The 8-bit picture becomes
+  light through a 2.2 power (`hdr_gamma = 2.2`: the curve the game's grade encodes with, and how SDR displays and a
+  Wayland compositor show SDR), not the piecewise sRGB curve, whose brighter dark tones look washed out next to SDR; the
+  tonemap's highlights use the same curve (`hdr_gamma = srgb` keeps the piecewise one throughout). Without an HDR10 surface
   format (Windows with "Use HDR" off, a compositor without colour management) the swapchain and the tonemap stay SDR.
   `XCX_SHOTS` reads the window texture, so its pictures clip highlights in HDR.
 - Occlusion queries never block the CPU; a result that is not ready counts as visible.

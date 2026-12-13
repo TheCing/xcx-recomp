@@ -13,6 +13,8 @@ typedef struct {
     int game_initial;                    // the starting text is the game's
     int max_len, min_len, password, numeric;
     uint32_t disabled;
+    int game_presents;                   // the caller's game keeps presenting while the entry is up: a front end that
+                                         // draws the entry itself does not present again (zero for the applet's own calls)
 } SwkbdRequest;
 
 // Shows the text entry and waits for the answer, on the guest thread that called (its virtual core given up, the

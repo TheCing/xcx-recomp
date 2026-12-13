@@ -9,7 +9,7 @@
 #include "coop_native_companions.h"
 #include "coop_native_enemies.h"
 #include "coop_native_enemy_receive.h"
-#include "coop_transport.h"
+#include "coop_actor_link.h"
 #include "coop_observe.h"
 #include "coop_locomotion_observe.h"
 #include "coop_enemy_identity.h"

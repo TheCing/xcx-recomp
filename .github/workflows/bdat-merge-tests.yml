@@ -1,14 +1,25 @@
 # The data table merge's tests on Linux and Windows: the writer's round trip and the merge rules of docs/bdat-merge.md
-# (tests/bdat_merge_test.py, through tests/bdat_merge_check.c built from runtime/bdat_merge.c), and the F1 Mods tab's
+# (tests/bdat_merge_test.py, through tests/bdat_merge_check.c built from runtime/bdat_merge.c and gimk_merge.c), the
+# world raster's paint files of docs/region-paint.md (tests/region_paint_test.py, through the same driver), a zone's
+# placement files combined (tests/gimk_merge_test.py), and the F1 Mods tab's
 # Mod priority section drawn headless (tests/mods_priority_test.py), romfs_mods.c's "what changed since start-up"
-# (tests/romfs_mods_test.py), the threads' minimum stack (tests/thread_stack_test.py), then a compile of the merge's
-# game side (runtime/bdat_merge_serve.c and the files below). The tables and mods are made up by the tests; no game
-# files. Windows builds with MSYS2 UCRT64 clang, the mingw target the release's llvm-mingw has; Linux with the runner's
-# clang.
+# (tests/romfs_mods_test.py), the numbers handed out to content mods (tests/mod_ids_test.py) and the check that none
+# numbers what it adds itself (tests/mod_strict_test.py), mods' file patches
+# (tests/file_patch_test.py through tests/file_patch_check.c and tests/file_patch_serve_check.c), the threads' minimum
+# stack (tests/thread_stack_test.py), the creator layout edit on made-up files (tests/creator_layout_test.py), the
+# freeze report's platform side (tests/crash_watch_test.py), then a compile of the merge's game side
+# (runtime/bdat_merge_serve.c and the files below). The tables and mods are made up by the tests; no game files.
+# Windows builds with MSYS2 UCRT64 clang, the mingw target the release's llvm-mingw has; Linux with the runner's clang.
 name: Data table merge tests
 
 on:
+  # master after a merge, and ci/* tags (a fork checks a commit there before it goes to a pull request).
+  # Other branch pushes are left to pull_request, so a PR commit runs once.
   push:
+    branches:
+      - master
+    tags:
+      - "ci/**"
   pull_request:
 
 permissions:
@@ -49,14 +60,24 @@ jobs:
           # The tests skip themselves without clang; here that would be a pass that tested nothing.
           "$XCX_CLANG" --version
           python tests/bdat_merge_test.py -v
+          python tests/region_paint_test.py -v
           python tests/mods_priority_test.py -v
           python tests/romfs_mods_test.py -v
+          python tests/mod_ids_test.py -v
+          python tests/mod_strict_test.py -v
+          python tests/gimk_merge_test.py -v
+          python tests/file_patch_test.py -v
+          # the creator's layout edit on made-up files (AddressSanitizer on Linux)
+          python tests/creator_layout_test.py -v
           # plat_thread_new_ex's minimum stack, on the real platform file of each system (tests/thread_stack_check.c)
           python tests/thread_stack_test.py -v
+          # the platform side of the freeze report and the silent-exit check (tests/crash_watch_check.c)
+          python tests/crash_watch_test.py -v
       # The merge's game side (runtime/bdat_merge_serve.c: its threads, the quick check and the cache check; the
-      # archive hook and the mod list in romfs_mods.c; the library's lists in mod_library.c; Restart in main.c) and the
-      # platform file it needs file times, file identities and the restart's process start from are built only with
-      # the whole game, which these runners don't build; compile them here so a mistake on either system shows.
+      # archive hook and the mod list in romfs_mods.c; the creator's layout built from the game's in creator_layout.c;
+      # the library's lists in mod_library.c; Restart in main.c) and the platform file it needs file times, file
+      # identities and the restart's process start from are built only with the whole game, which these runners don't
+      # build; compile them here so a mistake on either system shows.
       # linux.c's one SDL call gets a declaration of its own, since the runner has no SDL3 package.
       - name: Compile the merge's game side
         shell: bash
@@ -69,7 +90,7 @@ jobs:
           printf '#include <stdbool.h>\nbool SDL_SetClipboardText(const char *text);\n' > "$stub/SDL3/SDL_clipboard.h"
           plat=runtime/platform/linux.c
           if [ "$RUNNER_OS" = Windows ]; then plat=runtime/platform/win32.c; fi
-          for f in runtime/bdat_merge_serve.c runtime/romfs_mods.c runtime/mod_library.c runtime/main.c \
+          for f in runtime/bdat_merge_serve.c runtime/gimk_merge.c runtime/mod_ids.c runtime/mod_strict.c runtime/romfs_mods.c runtime/creator_layout.c runtime/mod_library.c runtime/main.c \
                    runtime/fs_host.c "$plat"; do
             "$CLANG" -std=gnu11 -fsyntax-only -Wall -Werror=implicit-function-declaration -Iruntime -I"$stub" "$f"
           done

@@ -11,6 +11,15 @@ and close, the close then writes into the freshly emptied slot: a size with no s
 Between two lists, the later ones land in the new slot while the per-slot list indexes (not cleared by the flip)
 still point at old entries, so a list can replay under another list's id for a frame.
 
+The render thread also makes the map object manager (main+0x20d3d70), in the graphics setup the render system queues
+for it at start (main+0x271ce8 queues main+0x272900, which calls main+0x287eb0). The map objects' frame step
+(main+0x28ac40; a frame listener's per-frame method, main+0x29493c, ends by tail-calling main+0x272864, which
+tail-calls it) reads that manager without a null check, while the functions that read its pointer directly
+(main+0x281450, main+0x285520, main+0x28d2f0) return early on null. When the render thread is slow to start, the
+first frames reach the step before the manager exists and it reads near address 0: a start-up crash with a FIFO
+swapchain on a display that takes a present only every 250 ms (a virtual display with no monitor behind it). Its
+entry hook skips the step while the manager is null, as those readers do.
+
 Entry hooks make the render job one step against the flip, the rule the game's own wait keeps once the worker has
 started: the flip waits while a job runs, a job waits while a flip runs. The job and the flip run their own bodies
 through rt_call so their hooks know when they are done. Two more hooks, on the open and the close, only serve the
@@ -25,9 +34,10 @@ JOB = 0x272004     # the render job: opens and closes the frame's five lists
 OPEN = 0x2a2a50    # opens list w0 in the current slot
 CLOSE = 0x2a2b60   # closes it: its size is the slot's write pointer minus the start the open stored
 FLIP = 0x2a3050    # replay slot = current slot, current slot = the other one, emptied
+MAP_OBJECTS = 0x28ac40   # the map objects' frame step: uses the manager the render thread makes, without a null check
 HOOKS = {JOB: 'if (rt_render_job(c)) return;', OPEN: 'rt_render_list_open(c);', CLOSE: 'rt_render_list_close(c);',
-         FLIP: 'if (rt_render_list_flip(c)) return;'}
-WORDS = {JOB: 0xa9be7bfd, OPEN: 0xa9bc7bfd, CLOSE: 0xa9bd7bfd, FLIP: 0xb000d5a8}
+         FLIP: 'if (rt_render_list_flip(c)) return;', MAP_OBJECTS: 'if (rt_map_objects_frame(c)) return;'}
+WORDS = {JOB: 0xa9be7bfd, OPEN: 0xa9bc7bfd, CLOSE: 0xa9bd7bfd, FLIP: 0xb000d5a8, MAP_OBJECTS: 0xd101c3ff}
 
 
 def verified(mod):

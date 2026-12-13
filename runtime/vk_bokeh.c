@@ -2,11 +2,11 @@
 // depth of field that keeps the distance soft while the player runs around, with disc-shaped bokeh on far highlights.
 // The game's own (cutscene) depth of field is left as it is. Off records nothing.
 //
-// Where it runs: at the point DLSS uses (vk_dlss.c, "where DLSS runs in XCX's frame"). The G-buffer pass gives the
-// light target (R11G11B10F) and the scene depth (D32F_S8); the scene's first draws give the camera block (vertex c3,
-// rows 3-6 the OpenGL projection); bloom and the tonemap then finish in the light target, and the game's scaling pass
-// (FXAA into the output-sized RGBA8 target) reads it. As that pass begins, before DLSS and before FXAA, the light
-// target holds the finished, gamma-encoded picture, and the depth still holds the frame's scene:
+// Where it runs: at the point DLSS uses (vk_upscale.c, "where the upscaler runs in XCX's frame"). The G-buffer pass
+// gives the light target (R11G11B10F) and the scene depth (D32F_S8); the scene's first draws give the camera block
+// (vertex c3, rows 3-6 the OpenGL projection); bloom and the tonemap then finish in the light target, and the game's
+// scaling pass (FXAA into the output-sized RGBA8 target) reads it. As that pass begins, before DLSS and before FXAA,
+// the light target holds the finished, gamma-encoded picture, and the depth still holds the frame's scene:
 // 1. shaders/bokeh_down.comp: the picture at half size in linear light, with each pixel's blur radius from its distance
 //    (nothing below the start distance, the full radius past the end distance).
 // 2. shaders/bokeh_blur.comp: a disc gather at half size that keeps sharp near objects out of the blur behind them.
@@ -35,7 +35,7 @@
 #include "vk.h"
 #include "vk_exec.h"
 
-#define CAM_SIZE 0x300u   // the scene camera block, vertex stage c3 (vk_dlss.c)
+#define CAM_SIZE 0x300u   // the scene camera block, vertex stage c3 (vk_upscale.c)
 #define SCENE_MIN_W 320u
 
 // The work images: pass 1's half-size picture and pass 2's blur of it, pass 3's full-size result, the light target just
@@ -345,8 +345,8 @@ static void run(VkExec *ex) {
 
 // Each pass begin, before DLSS's (vk_exec.c vk_exec_pass_begin). The frame's G-buffer, then the first pass into the
 // light target alone (the scene is drawn), then the scaling pass: one colour target of the output size, no depth. The
-// detection follows vk_dlss.c vk_dlss_pass, which finds the same three points (vk_ao.c vk_ao_pass finds the G-buffer
-// the same way): a change to one belongs in the others.
+// detection follows vk_upscale.c vk_upscale_pass, which finds the same three points (vk_ao.c vk_ao_pass finds the
+// G-buffer the same way): a change to one belongs in the others.
 void vk_bokeh_pass(VkExec *ex) {
     read_setting();
     if (!K.mode || K.done || (K.tried && !K.ok)) return;
@@ -389,8 +389,8 @@ void vk_bokeh_pass(VkExec *ex) {
     }
 }
 
-// Each draw: the projection from the scene's first draw with the scene depth and the camera block (vk_dlss.c reads the
-// same block for its view-projection).
+// Each draw: the projection from the scene's first draw with the scene depth and the camera block (vk_upscale.c reads
+// the same block for its view-projection).
 void vk_bokeh_draw(VkExec *ex) {
     if (!K.mode || !K.gbuf || K.post || K.cam_ok || !ex->depth.image || ex->depth.image != K.depth.image) return;
     const p_bind_buf *b = &ex->ubo[0][0];

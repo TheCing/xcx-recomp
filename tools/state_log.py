@@ -14,9 +14,10 @@ newest crash of any run, not necessarily of the run in the log) or when the log 
 for its "Game state (state_log)" block, which is already as of the crash.
 
 The --dev-state file holds the story's progress, the accepted missions and every mission state (2-bit value) that is
-not 0. dev_state.c only writes the values it is given and only adds to the accepted list, so load a save that is no
-further along than the reporter's (one with fewer missions taken or done) with XCX_DEV_STATE=<file>. Levels, funds and
-the party are not something dev_state sets; they are in the readable output and the JSON.
+not 0. It only writes the values it is given and only adds to the accepted list (no accepted=clear line), so load a
+save that is no further along than the reporter's (one with fewer missions taken or done) with XCX_DEV_STATE=<file>. Levels, funds and
+the party are not written into the file; they are in the readable output and the JSON (a hand-written data: line of
+dev_state.c can set such a field, docs/testing.md "Game state").
 """
 import argparse
 import json

@@ -40,6 +40,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MODS_STATE_ON] = "On",
     [UI_MODS_STATE_OFF] = "Off",
     [UI_MODS_STATE_UPDATE] = "Update available",
+    [UI_MODS_NEEDS] = "On, not loaded: needs %s",
+    [UI_MODS_NEEDS_BAD] = "On, not loaded: the requires list in its mod.json is not a list of names",
+    [UI_MODS_NUMBERED] = "On, not loaded: it numbers what it adds instead of naming it. %s",
     [UI_MODS_STATE_PARTS] = "%d of %d parts on",
     [UI_MODS_HIDDEN] = "%d more mods are not listed here: the list holds %d. XCX Setup's Mods window lists them all.",
     [UI_MODS_BY] = "by %s",
@@ -52,11 +55,25 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MODS_LUA] = "Lua mod settings",
     [UI_MODS_NO_LUA] = "No Lua mods running. Lua mods turned on in the library start with the next start of the game.",
     [UI_MENU_TAB_CHEATS] = "Cheats",
+    [UI_MENU_TAB_CREDITS] = "Credits",
+    [UI_CREDIT_ADDED] = "Added by %s",
+    [UI_CREDIT_PART] = "%s by %s",
+    [UI_CREDIT_BASED] = " · based on %s",
+    [UI_CREDIT_AND] = " and ",
+    [UI_CREDIT_SEP] = ", ",
+    [UI_CREDITS_INTRO] = "The people who build XCX Recomp and what they built. A setting's description names who added it.",
+    [UI_CREDITS_COLLABORATORS] = "Collaborators",
+    [UI_CREDITS_CONTRIBUTORS] = "Contributors",
+    [UI_CREDITS_MOD_AUTHORS] = "Mod authors",
+    [UI_CREDITS_MODS_NOTE] = "Thanks to these authors for letting us list their mods.",
+    [UI_CREDITS_MODS_UNREACHABLE] = "The mod library can't be read right now.",
+    [UI_CREDITS_BUILT_ON] = "Built on",
+    [UI_CREDITS_THANKS] = "Thanks",
     [UI_MENU_CHEATS] = "Cheats",
     [UI_MENU_CHEATS_DESC] = "Shows the Cheats tab, where cheats are switched on one by one. Off keeps every cheat off; "
                             "the ones chosen are kept for the next time.",
-    [UI_CHEATS_CREDITS] = "Cheat codes by pspmaster, TomSwitch, ranma99vn, Nic87, zzpong and WiduraGoez, collected by "
-                          "Muezaa. Thank you!",
+    [UI_CHEATS_CREDITS] = "Cheat codes by pspmaster, TomSwitch, ranma99vn, Nic87, zzpong, WiduraGoez and TechnoOerba, "
+                          "collected by Muezaa. Thank you!",
     [UI_CHEATS_WARN] = "Cheats change the running game and the save it writes. Back up your saves first.",
     [UI_CHEATS_NONE] = "No cheats for this version of the game. A mod's cheats go in mods/<mod>/cheats/, in a file "
                        "named after the build below.",
@@ -85,7 +102,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MODS_PRIORITY] = "Mod priority",
     [UI_MODS_PRIORITY_NOTE] = "Game-file mods that are on, highest priority first. Where two have the same file, the "
                               "higher one's copy is used. Data tables (bdat) that several of them change are merged, "
-                              "and where two set the same value the higher one's is kept.",
+                              "and where two set the same value the higher one's is kept. The world's region map is "
+                              "painted the same way: every mod's cells, the higher one's where two paint the same cell.",
+    [UI_MODS_IDS] = "Numbers given to content mods (moved ones in yellow, names that got none in orange; kept in mod-ids.txt in the profile folder)",
     [UI_MODS_UP] = "Up",
     [UI_MODS_DOWN] = "Down",
     [UI_MODS_MERGES] = "Data tables as merged when the game started (every line is in the report next to the merged file, in the profile folder's bdat-merge)",
@@ -126,6 +145,22 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_CHEATS_GROUP_NOTE] = "\n\nThese cheats change the same game code, so only one of them can act: pick one, or Off "
                              "for none. The choice applies at once and stays after a restart.",
     [UI_CHEATS_GROUP_NOW] = "\n\nCheat on: %s",
+    [UI_CHEATS_SESSION_MARK] = "until restart",
+    [UI_CHEATS_MARK_PAD] = "%s or a right-click",
+    [UI_CHEATS_MARK_MOUSE] = "A right-click",
+    [UI_CHEATS_SESSION_HINT] = "\n\n%s: on only until the game restarts; the next "
+                               "start begins with it off. Again: it stays on after restarts.",
+    [UI_CHEATS_GROUP_SESSION_HINT] = "\n\n%s: the cheat picked stays on only until "
+                                     "the game restarts (while Off: the first value, on until the restart). Again: it "
+                                     "stays on after restarts.",
+    [UI_CHEATS_ALL_OFF] = "Turn all off",
+    [UI_CHEATS_ALL_OFF_DESC] = "Switches off every cheat that is on, in both lists: press it twice. Values a cheat "
+                               "already set (Funds, items) stay as they are.",
+    [UI_CHEATS_ALL_OFF_COUNT] = "%d on",
+    [UI_CHEATS_ALL_OFF_NONE] = "none on",
+    [UI_CHEATS_ALL_OFF_AGAIN] = "press again",
+    [UI_NATIVE_JOIN_CODE_PROMPT] = "Join code",
+    [UI_NATIVE_IN_SQUAD_LABEL] = "In squad",
     [UI_CHEATS_GROUP_SPEED] = "Moves this many times as fast.",
     [UI_CHEATS_GROUP_SOUL_VOICE] = "Gives more time to answer a Soul Voice prompt.",
     [UI_CHEATS_GROUP_AFFINITY] = "Raises affinity by this much each time it goes up.",
@@ -169,6 +204,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_OVERLAY_DESC] = "Frame rate in the top right corner. Full adds frame times with a graph, CPU, GPU and "
                                   "memory load, temperatures and the render thread's waits. F2 or F10 cycles the modes.",
     [UI_MENU_PERF_OFF] = "Off", [UI_MENU_PERF_FPS] = "FPS", [UI_MENU_PERF_FULL] = "Full",
+    [UI_MENU_PERF_SCALE] = "Performance overlay scale",
+    [UI_MENU_PERF_SCALE_DESC] = "Size of the performance overlay. Lower it to fit the full panel in an ultrawide sidebar.",
     // printf format of the overlay line in FPS mode: the frame rate
     [UI_PERF_LINE_FPS] = "%.0f fps",
     [UI_MENU_PICTURE_GROUP] = "Picture", [UI_MENU_OVERLAY_GROUP] = "Overlay", [UI_MENU_QUALITY_GROUP] = "Image quality",
@@ -190,11 +227,12 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_ANISO_16X] = "16x",
     [UI_MENU_UPSCALER] = "Upscaler",
     [UI_MENU_UPSCALER_DESC] = "How the picture is scaled when the window is larger than the game resolution. FSR keeps "
-                              "edges and detail sharper than bilinear. NVIDIA DLSS (RTX cards) also replaces the game's "
-                              "anti-aliasing: DLAA at a render scale of Game or 100, DLSS upscaling at 75, 67 or 50. "
-                              "Switching to DLSS takes effect after a restart.",
+                              "edges and detail sharper than bilinear. NVIDIA DLSS (RTX cards) and AMD FSR 4 (Radeon "
+                              "RX 9000, 7000 and 6000 cards) also replace the game's anti-aliasing: native "
+                              "anti-aliasing (DLAA, FSR 4 Native AA) at a render scale of Game or 100, upscaling at "
+                              "75, 67 or 50. Switching to or from DLSS or FSR 4 takes effect after a restart.",
     [UI_MENU_UPSCALER_FSR] = "AMD FSR 1", [UI_MENU_UPSCALER_BILINEAR] = "Bilinear",
-    [UI_MENU_UPSCALER_DLSS] = "NVIDIA DLSS",
+    [UI_MENU_UPSCALER_DLSS] = "NVIDIA DLSS", [UI_MENU_UPSCALER_FSR4] = "AMD FSR 4",
     [UI_MENU_PICTURE_FIT] = "Picture shape",
     [UI_MENU_PICTURE_FIT_DESC] = "When the window's shape differs from the game resolution's (a 16:9 game on the Steam "
                                  "Deck's 16:10 screen), keep the picture's proportions with black bars, or stretch it "
@@ -230,6 +268,25 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                            "the glow, for a clearer picture (above all with HDR on); Strong makes it half again as big, "
                            "Intense twice, a dreamier look; Off removes it. Applies at once.",
     [UI_MENU_BLOOM_ORIGINAL] = "Original", [UI_MENU_BLOOM_SOFT] = "Soft", [UI_MENU_BLOOM_STRONG] = "Strong", [UI_MENU_BLOOM_INTENSE] = "Intense",
+    [UI_MENU_SIM_ONLINE_GROUP] = "Online",
+    [UI_MENU_SIM_ONLINE] = "Online mode",
+    [UI_MENU_SIM_ONLINE_DESC] = "Simulated: online play with no server. Connect to Server (Online in the main "
+                                "menu) joins a squad that lives on this computer, with hourly squad tasks that "
+                                "pay Material Tickets. Off: online play as the game ships, which can't connect. "
+                                "Co-op (play with real players) and Hybrid (your division simulated, friends and "
+                                "private squads real) are coming with the co-op add-on; until then they run as "
+                                "Simulated. Takes effect at the next start.",
+    [UI_MENU_ONLINE_OFF] = "Off", [UI_MENU_ONLINE_SIMULATED] = "Simulated", [UI_MENU_ONLINE_COOP] = "Co-op",
+    [UI_MENU_ONLINE_HYBRID] = "Hybrid", [UI_MENU_ONLINE_SOON] = "Coming soon",
+    [UI_MENU_SIM_ACTIVITY] = "Squad activity",
+    [UI_MENU_SIM_ACTIVITY_DESC] = "How many of your squad mates are online. It follows this computer's clock: quietest "
+                                  "overnight, busiest in the evening and at weekends. Quiet: a few at night, up to about "
+                                  "14 on weekend evenings. Steady: about 7 to 24. Lively: about 12 at night and often the "
+                                  "full 32 in the evening. Busier squads finish squad tasks faster. Takes effect within a "
+                                  "few seconds.",
+    [UI_MENU_SIM_ACTIVITY_QUIET] = "Quiet", [UI_MENU_SIM_ACTIVITY_STEADY] = "Steady",
+    [UI_MENU_SIM_ACTIVITY_LIVELY] = "Lively",
+    [UI_MENU_SIM_ACTIVITY_OFF] = "Online mode is Off.", [UI_MENU_SIM_COOP_NOTE] = "Co-op has real players only.",
     [UI_MENU_GRASS] = "Grass distance",
     [UI_MENU_GRASS_DESC] = "How far from the camera grass loads and is drawn. Original keeps the game's ranges (10 to 90 m "
                            "per grass layer); higher values multiply them, so grass appears further away and its denser "
@@ -275,6 +332,11 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_HDR_HUE] = "Highlight hue",
     [UI_MENU_HDR_HUE_DESC] = "How far bright colours turn towards white as they do in SDR (sun, fire, glowing armour); "
                              "0 keeps them saturated.",
+    [UI_MENU_HDR_GAMMA] = "Shadow curve",
+    [UI_MENU_HDR_GAMMA_DESC] = "How the game's SDR colours become light. 2.2 gamma matches how SDR monitors show them; "
+                               "sRGB lifts dark tones, which looks washed out.",
+    [UI_MENU_HDR_GAMMA_22] = "2.2 gamma",
+    [UI_MENU_HDR_GAMMA_SRGB] = "sRGB",
 
     [UI_MENU_FPS_LIMIT] = "Frame rate limit",
     [UI_MENU_FPS_LIMIT_DESC] = "The most frames per second the game draws; the game's clock follows it. Above 60 is "
@@ -330,6 +392,20 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                  "and things, and keep the night sky as it is. Both fade in at dusk and out at dawn with "
                                  "the light. Takes effect at once.",
     [UI_MENU_DARK_NIGHTS_DARKER] = "Darker", [UI_MENU_DARK_NIGHTS_DARKEST] = "Darkest",
+    [UI_MENU_BATTLE_GROUP] = "Battle",
+    [UI_MENU_BATTLE_RESULTS] = "Battle results",
+    [UI_MENU_BATTLE_RESULTS_DESC] = "What a fight's end shows, and when. Streamlined shows the EXP you earned for a second, "
+                                    "then the Battle Spoils window, then the Rank Up, Art and Skill notices once you close "
+                                    "it. Original is the game's own: the window covers the EXP, or waits for every notice "
+                                    "to finish. Takes effect at once.",
+    [UI_MENU_BATTLE_RESULTS_STREAMLINED] = "Streamlined",
+    [UI_MENU_TARGET_LINES] = "Target lines",
+    [UI_MENU_TARGET_LINES_DESC] = "In a fight, an arc from each fighter to the one it is attacking: blue from your party, "
+                                  "red from enemies, thicker from an enemy attacking you. Enemies on you shows only "
+                                  "the thicker ones, Only enemies leaves out your party's. Shown while your character fights; hidden in cutscenes.",
+    [UI_MENU_TARGET_LINES_ON_YOU] = "Enemies on you",
+    [UI_MENU_TARGET_LINES_ENEMIES] = "Only enemies",
+    [UI_MENU_TARGET_LINES_ALL] = "All",
 
     [UI_MENU_VOLUME] = "Volume", [UI_MENU_VOLUME_DESC] = "Master volume of the game.",
 
@@ -442,6 +518,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_PREEMPT_OFF] = "Off", [UI_MENU_PREEMPT_ON] = "On", [UI_MENU_PREEMPT_INHERIT] = "Inheritance only",
     [UI_MENU_REPLAY_ASYNC] = "GPU frame prep on its own thread",
     [UI_MENU_REPLAY_ASYNC_DESC] = "Prepares frames for the GPU on a separate thread instead of the game thread. Adds up to one frame of latency.",
+    [UI_MENU_VK_RECORDER] = "Recorder thread",
+    [UI_MENU_VK_RECORDER_DESC] = "Makes the Vulkan calls of each frame on a thread of its own. Automatic: on, except on AMD GPUs, where some drivers lost the device with it. The Steam Deck's profile turns it on.",
     [UI_MENU_MIRROR_COW] = "Snapshot GPU data at submit",
     [UI_MENU_MIRROR_COW_NO_MIRROR] = "Not mirrored: integrated GPU or GPU memory mode Import.",
     [UI_MENU_MIRROR_COW_DESC] = "With frame prep on its own thread: keeps the vertex and storage data of each frame as it was when the game submitted it, so models do not stretch into spikes at the start of camera pans with large crowds. Costs about 1 ms a frame.",
@@ -525,12 +603,18 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_VK_DYN_A2C] = "Dynamic alpha to coverage",
     [UI_MENU_VK_DYN_A2C_DESC] = "Forces dynamic alpha to coverage on or off. Default: off on AMD's driver for RDNA 2 and "
                                 "older, which applies alpha to coverage while it is set off, on elsewhere.",
+    [UI_MENU_VK_DRAW_BARRIER] = "Barrier between draws",
+    [UI_MENU_VK_DRAW_BARRIER_DESC] = "In the scene's G-buffer pass, a draw whose shaders change starts a new pass and waits "
+                                     "for the draws before it. Stops grass flickering black on RDNA 4 (RX 9000) cards, where "
+                                     "it is on by default.",
     [UI_MENU_VK_SUBGROUP_PIN] = "Pin subgroup size", [UI_MENU_VK_SUBGROUP_PIN_DESC] = "Fixes the shader subgroup size.",
     [UI_MENU_TRACE] = "Performance log", [UI_MENU_TRACE_DESC] = "Writes frame timings to a file.",
     [UI_MENU_FLIGHT] = "Flight recorder",
     [UI_MENU_FLIGHT_DESC] = "Keeps a short history and saves it when a frame freezes.",
     [UI_MENU_FLIGHT_SPIKE_MS] = "Freeze threshold (ms)",
     [UI_MENU_FLIGHT_SPIKE_MS_DESC] = "Frame time that counts as a freeze.",
+    [UI_MENU_FREEZE_REPORT] = "Freeze report (s)",
+    [UI_MENU_FREEZE_REPORT_DESC] = "Writes crash.txt when no frame appears for this long while the game is in focus. 0 turns it off.",
     [UI_MENU_INPUT_RECORD] = "Input recording",
     [UI_MENU_INPUT_RECORD_DESC] = "Writes your inputs to a file for bug reports.",
     [UI_MENU_OPEN_LOG] = "Open log folder", [UI_MENU_OPEN_LOG_DESC] = "Shows the folder with the log files.",
@@ -569,6 +653,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_OV_FMT_SIZE] = "%ux%u", [UI_MENU_OV_FMT_SCENE] = "%ux%u, %.0f%%",
     [UI_MENU_OV_FMT_FSR] = "AMD FSR 1, sharpness %d%%", [UI_MENU_OV_SCALE_NONE] = "none (1:1)",
     [UI_MENU_OV_SCALE_BILINEAR] = "bilinear",
+    [UI_MODS_MAP_PIECES] = "Map pieces (the world map as the game's own plus the mods' changes, put together when the map first loaded)",
+    [UI_MODS_MAP_STALE] = "The mods' map pieces have changed since the game started. The map is put together once per start, so the change applies after a restart.",
     [UI_MENU_OV_UPSCALER] = "Upscaler", [UI_MENU_OV_TUP_DLAA] = "NVIDIA DLAA", [UI_MENU_OV_TUP_OFF] = "off",
     [UI_MENU_OV_FMT_TUP_PENDING] = "%s (%s after restart)",
 };
@@ -589,6 +675,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MODS_STATE_ON] = "Включён",
     [UI_MODS_STATE_OFF] = "Выключен",
     [UI_MODS_STATE_UPDATE] = "Есть обновление",
+    [UI_MODS_NEEDS] = "Включён, не загружен: нужно %s",
+    [UI_MODS_NEEDS_BAD] = "Включён, не загружен: список requires в его mod.json не является списком имён",
+    [UI_MODS_NUMBERED] = "Включён, не загружен: даёт добавленному номера, а не имена. %s",
     [UI_MODS_STATE_PARTS] = "Включено частей: %d из %d",
     [UI_MODS_HIDDEN] = "Ещё %d модов здесь не показаны: список вмещает %d. В окне «Моды» XCX Setup видны все.",
     [UI_MODS_BY] = "автор: %s",
@@ -601,11 +690,25 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MODS_LUA] = "Настройки Lua-модов",
     [UI_MODS_NO_LUA] = "Lua-моды не запущены. Lua-моды, включённые в библиотеке, запустятся при следующем запуске игры.",
     [UI_MENU_TAB_CHEATS] = "Читы",
+    [UI_MENU_TAB_CREDITS] = "Авторы",
+    [UI_CREDIT_ADDED] = "Добавлено: %s",
+    [UI_CREDIT_PART] = "%s: %s",
+    [UI_CREDIT_BASED] = " · на основе %s",
+    [UI_CREDIT_AND] = " и ",
+    [UI_CREDIT_SEP] = ", ",
+    [UI_CREDITS_INTRO] = "Люди, которые создают XCX Recomp, и что они сделали (на английском). Описание настройки называет, кто её добавил.",
+    [UI_CREDITS_COLLABORATORS] = "Соавторы",
+    [UI_CREDITS_CONTRIBUTORS] = "Участники",
+    [UI_CREDITS_MOD_AUTHORS] = "Авторы модов",
+    [UI_CREDITS_MODS_NOTE] = "Спасибо этим авторам за то, что разрешили включить их моды в библиотеку.",
+    [UI_CREDITS_MODS_UNREACHABLE] = "Библиотеку модов сейчас не удаётся прочитать.",
+    [UI_CREDITS_BUILT_ON] = "На основе",
+    [UI_CREDITS_THANKS] = "Благодарности",
     [UI_MENU_CHEATS] = "Читы",
     [UI_MENU_CHEATS_DESC] = "Показывает вкладку «Читы», где читы включаются по одному. Выключено: все читы выключены, "
                             "выбранные сохраняются до следующего раза.",
-    [UI_CHEATS_CREDITS] = "Коды читов: pspmaster, TomSwitch, ranma99vn, Nic87, zzpong и WiduraGoez, собрал Muezaa. "
-                          "Спасибо!",
+    [UI_CHEATS_CREDITS] = "Коды читов: pspmaster, TomSwitch, ranma99vn, Nic87, zzpong, WiduraGoez и TechnoOerba, "
+                          "собрал Muezaa. Спасибо!",
     [UI_CHEATS_WARN] = "Читы меняют запущенную игру и её сохранения. Сначала сделайте копию сохранений.",
     [UI_CHEATS_NONE] = "Для этой версии игры читов нет. Читы мода лежат в mods/<мод>/cheats/, в файле, названном по "
                        "сборке ниже.",
@@ -635,7 +738,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MODS_PRIORITY_NOTE] = "Включённые моды файлов игры, сначала с наивысшим приоритетом. Если у двух модов есть "
                               "один и тот же файл, используется копия того, что выше. Таблицы данных (bdat), которые "
                               "меняют несколько модов, объединяются, а если два мода задают одно значение, остаётся "
-                              "значение того, что выше.",
+                              "значение того, что выше. Карта регионов мира раскрашивается так же: клетки всех модов, "
+                              "а если два мода красят одну клетку, остаётся клетка того, что выше.",
     [UI_MODS_UP] = "Выше",
     [UI_MODS_DOWN] = "Ниже",
     [UI_MODS_MERGES] = "Таблицы данных, объединённые при запуске игры (все строки есть в отчёте рядом с объединённым файлом, в папке bdat-merge профиля)",
@@ -652,6 +756,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MODS_PRIORITY_OF] = "Приоритет %d из %d в списке приоритета модов ниже.",
     [UI_MODS_DETAILS_HINT] = "Показывает или скрывает строки отчётов об объединении для этого мода.",
     [UI_MODS_DETAILS_NONE] = "В отчётах об объединении больше ничего нет об этом моде.",
+    [UI_MODS_IDS] = "Номера, выданные модам с контентом (перемещённые — жёлтым, имена без номера — оранжевым; хранятся в mod-ids.txt в папке профиля)",
     [UI_MODS_UNDO] = "Вернуть список как при запуске",
     [UI_MODS_UNDO_DESC] = "Возвращает список таким, каким он был при запуске игры. Если файлы мода с тех пор обновились, перезапуск всё равно нужен.",
     [UI_MODS_RESTART] = "Перезапустить сейчас",
@@ -677,6 +782,22 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                              "выберите один или «Выкл.», чтобы отключить все. Выбор действует сразу и сохраняется "
                              "после перезапуска.",
     [UI_CHEATS_GROUP_NOW] = "\n\nВключён чит: %s",
+    [UI_CHEATS_SESSION_MARK] = "до перезапуска",
+    [UI_CHEATS_MARK_PAD] = "%s или правый щелчок",
+    [UI_CHEATS_MARK_MOUSE] = "Правый щелчок",
+    [UI_CHEATS_SESSION_HINT] = "\n\n%s: чит включён только до перезапуска игры, "
+                               "при следующем запуске он выключен. Ещё раз: остаётся включённым и после перезапуска.",
+    [UI_CHEATS_GROUP_SESSION_HINT] = "\n\n%s: выбранный чит включён только до "
+                                     "перезапуска игры (если выключено: первое значение, до перезапуска). Ещё раз: "
+                                     "остаётся включённым и после перезапуска.",
+    [UI_CHEATS_ALL_OFF] = "Выключить все",
+    [UI_CHEATS_ALL_OFF_DESC] = "Выключает все включённые читы в обоих списках: нажмите дважды. Значения, которые чит "
+                               "уже задал (деньги, предметы), остаются.",
+    [UI_CHEATS_ALL_OFF_COUNT] = "включено: %d",
+    [UI_CHEATS_ALL_OFF_NONE] = "ни один не включён",
+    [UI_CHEATS_ALL_OFF_AGAIN] = "нажмите ещё раз",
+    [UI_NATIVE_JOIN_CODE_PROMPT] = "Код для входа",
+    [UI_NATIVE_IN_SQUAD_LABEL] = "Отряд",
     [UI_CHEATS_GROUP_SPEED] = "Движение во столько раз быстрее.",
     [UI_CHEATS_GROUP_SOUL_VOICE] = "Даёт больше времени на ответ на призыв Soul Voice.",
     [UI_CHEATS_GROUP_AFFINITY] = "Каждый раз, когда симпатия (Affinity) растёт, она растёт на это значение.",
@@ -723,6 +844,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                   "загрузку ЦП, GPU и памяти, температуры и ожидания потока отрисовки. F2 или F10 переключают "
                                   "режимы.",
     [UI_MENU_PERF_OFF] = "Выкл.", [UI_MENU_PERF_FPS] = "FPS", [UI_MENU_PERF_FULL] = "Полный",
+    [UI_MENU_PERF_SCALE] = "Масштаб индикатора производительности",
+    [UI_MENU_PERF_SCALE_DESC] = "Размер индикатора производительности. Уменьшите его, чтобы полный индикатор поместился "
+                                "в боковой полосе на широком экране.",
     [UI_PERF_LINE_FPS] = "%.0f к/с",
     [UI_MENU_PICTURE_GROUP] = "Изображение", [UI_MENU_OVERLAY_GROUP] = "Индикатор",
     [UI_MENU_QUALITY_GROUP] = "Качество изображения",
@@ -742,10 +866,12 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_ANISO_8X] = "8x", [UI_MENU_ANISO_16X] = "16x",
     [UI_MENU_UPSCALER] = "Масштабирование",
     [UI_MENU_UPSCALER_DESC] = "Как растягивается картинка, когда окно больше разрешения игры. FSR чётче билинейного. "
-                              "NVIDIA DLSS (карты RTX) также заменяет сглаживание игры: DLAA при масштабе «Как в "
-                              "игре» или 100, апскейл DLSS при 75, 67 или 50. Переход на DLSS — после перезапуска.",
+                              "NVIDIA DLSS (карты RTX) и AMD FSR 4 (карты Radeon RX 9000, 7000 и 6000) также "
+                              "заменяют сглаживание игры: собственное сглаживание (DLAA, FSR 4 Native AA) при масштабе "
+                              "«Как в игре» или 100, апскейл при 75, 67 или 50. Переход на DLSS или FSR 4 и обратно — "
+                              "после перезапуска.",
     [UI_MENU_UPSCALER_FSR] = "AMD FSR 1", [UI_MENU_UPSCALER_BILINEAR] = "Билинейное",
-    [UI_MENU_UPSCALER_DLSS] = "NVIDIA DLSS",
+    [UI_MENU_UPSCALER_DLSS] = "NVIDIA DLSS", [UI_MENU_UPSCALER_FSR4] = "AMD FSR 4",
     [UI_MENU_PICTURE_FIT] = "Пропорции картинки",
     [UI_MENU_PICTURE_FIT_DESC] = "Когда форма окна отличается от формы разрешения игры (игра 16:9 на экране Steam Deck "
                                  "16:10), сохранять пропорции картинки с чёрными полосами или растягивать её на всё окно.",
@@ -779,6 +905,25 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                            "игры; «Мягкое» вдвое слабее, чище (особенно с HDR); «Сильное» в полтора раза ярче, "
                            "«Интенсивное» вдвое; «Выкл.» убирает. Применяется сразу.",
     [UI_MENU_BLOOM_ORIGINAL] = "Как в игре", [UI_MENU_BLOOM_SOFT] = "Мягкое", [UI_MENU_BLOOM_STRONG] = "Сильное", [UI_MENU_BLOOM_INTENSE] = "Интенсивное",
+    [UI_MENU_SIM_ONLINE_GROUP] = "Онлайн",
+    [UI_MENU_SIM_ONLINE] = "Онлайн-режим",
+    [UI_MENU_SIM_ONLINE_DESC] = "«Имитация»: онлайн без сервера, отряд живёт на этом компьютере, каждый час — задания "
+                                "отряда за материальные талоны. «Выкл.»: онлайн как в игре, без подключения. «Совместная "
+                                "игра» и «Гибрид» появятся с дополнением для совместной игры, пока работают как «Имитация». "
+                                "Вступает в силу после перезапуска.",
+    [UI_MENU_ONLINE_OFF] = "Выкл.", [UI_MENU_ONLINE_SIMULATED] = "Имитация",
+    [UI_MENU_ONLINE_COOP] = "Совместная игра", [UI_MENU_ONLINE_HYBRID] = "Гибрид",
+    [UI_MENU_ONLINE_SOON] = "Скоро",
+    [UI_MENU_SIM_ACTIVITY] = "Активность отряда",
+    [UI_MENU_SIM_ACTIVITY_DESC] = "Сколько товарищей по отряду в сети. Следует часам компьютера: меньше всего ночью, "
+                                  "больше всего вечером и в выходные. «Тихо»: несколько человек ночью, до 14 вечером в "
+                                  "выходные. «Обычно»: примерно от 7 до 24. «Оживлённо»: около 12 ночью и часто все 32 "
+                                  "вечером. Чем больше людей в отряде, тем быстрее выполняются задания отряда. Вступает в "
+                                  "силу через несколько секунд.",
+    [UI_MENU_SIM_ACTIVITY_QUIET] = "Тихо", [UI_MENU_SIM_ACTIVITY_STEADY] = "Обычно",
+    [UI_MENU_SIM_ACTIVITY_LIVELY] = "Оживлённо",
+    [UI_MENU_SIM_ACTIVITY_OFF] = "Онлайн-режим выключен.",
+    [UI_MENU_SIM_COOP_NOTE] = "В совместной игре только настоящие игроки.",
     [UI_MENU_GRASS] = "Дальность травы",
     [UI_MENU_GRASS_DESC] = "Как далеко от камеры загружается и рисуется трава. «Как в игре» оставляет дальность игры "
                            "(от 10 до 90 м для каждого слоя травы); большие значения умножают её, и трава появляется "
@@ -820,6 +965,11 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_HDR_HUE] = "Оттенок бликов",
     [UI_MENU_HDR_HUE_DESC] = "Насколько яркие цвета уходят в белый, как в SDR (солнце, огонь, светящаяся броня); "
                              "0 оставляет их насыщенными.",
+    [UI_MENU_HDR_GAMMA] = "Кривая теней",
+    [UI_MENU_HDR_GAMMA_DESC] = "Как SDR-цвета игры переводятся в свет. Гамма 2.2 совпадает с тем, как их показывают "
+                               "SDR-мониторы; sRGB высветляет тёмные тона, картинка выглядит блёклой.",
+    [UI_MENU_HDR_GAMMA_22] = "Гамма 2.2",
+    [UI_MENU_HDR_GAMMA_SRGB] = "sRGB",
 
     [UI_MENU_FPS_LIMIT] = "Ограничение частоты кадров",
     [UI_MENU_FPS_LIMIT_DESC] = "Наибольшее число кадров в секунду; часы игры идут по нему. Выше 60 — экспериментальный "
@@ -872,6 +1022,19 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                  "людях и предметах, а ночное небо оставляют как есть. Темнота плавно приходит на закате "
                                  "и уходит на рассвете. Действует сразу.",
     [UI_MENU_DARK_NIGHTS_DARKER] = "Темнее", [UI_MENU_DARK_NIGHTS_DARKEST] = "Темнее всего",
+    [UI_MENU_BATTLE_GROUP] = "Бой",
+    [UI_MENU_BATTLE_RESULTS] = "Итоги боя",
+    [UI_MENU_BATTLE_RESULTS_DESC] = "Что и когда показывается после боя. «По порядку»: секунду виден полученный опыт, затем "
+                                    "окно с добычей, а после его закрытия — сообщения о ранге, приёмах и навыках. «Как в "
+                                    "игре»: окно перекрывает опыт или ждёт конца всех сообщений. Действует сразу.",
+    [UI_MENU_BATTLE_RESULTS_STREAMLINED] = "По порядку",
+    [UI_MENU_TARGET_LINES] = "Линии целей",
+    [UI_MENU_TARGET_LINES_DESC] = "В бою дуга от каждого бойца к тому, кого он атакует: синяя от вашего отряда, "
+                                  "красная от врагов, более толстая от врага, который атакует вас. «Враги на вас» "
+                                  "показывает только толстые, «Только враги» — все, кроме дуг вашего отряда. Видны, пока ваш персонаж в бою; скрыты в сценах.",
+    [UI_MENU_TARGET_LINES_ON_YOU] = "Враги на вас",
+    [UI_MENU_TARGET_LINES_ENEMIES] = "Только враги",
+    [UI_MENU_TARGET_LINES_ALL] = "Все",
 
     [UI_MENU_VOLUME] = "Громкость", [UI_MENU_VOLUME_DESC] = "Общая громкость игры.",
 
@@ -882,6 +1045,14 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Чем ниже значение, тем сильнее слабая вибрация.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Вибрация триггеров (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Вибрация и в триггерах контроллера Xbox.",
+    [UI_MENU_GLYPH_STYLE] = "Тип значков кнопок",
+    [UI_MENU_GLYPH_STYLE_DESC] = "Автоматически: устройство ввода определяется само (по умолчанию)",
+    [UI_MENU_GLYPH_APPEARANCE] = "Вид кнопок",
+    [UI_MENU_GLYPH_AUTOMATIC] = "Автоматически", [UI_MENU_GLYPH_STEAM] = "Steam Controller",
+    [UI_MENU_GLYPH_KEYBOARD] = "Клавиатура/мышь", [UI_MENU_GLYPH_COLORED] = "Цветной",
+    [UI_MENU_GLYPH_STANDARD] = "Обычный",
+    [UI_MENU_GLYPH_APPEARANCE_DESC] = "Цветной — цветные или залитые значки, где они есть\nОбычный — бесцветные значки, где они есть",
+    [UI_MENU_GLYPH_UNSUPPORTED] = "Доступно только для проверенной версии XCX 2.0.0",
     [UI_MENU_PAD_LAYOUT] = "Кнопка подтверждения",
     // under 432 bytes of UTF-8: desc_set's 512-byte pane also holds the "set by environment variable" note
     [UI_MENU_PAD_LAYOUT_DESC] = "Какая кнопка подтверждает (A в игре).\n"
@@ -977,6 +1148,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_PREEMPT_OFF] = "Выкл.", [UI_MENU_PREEMPT_ON] = "Вкл.", [UI_MENU_PREEMPT_INHERIT] = "Только наследование",
     [UI_MENU_REPLAY_ASYNC] = "Подготовка кадра для GPU в отдельном потоке",
     [UI_MENU_REPLAY_ASYNC_DESC] = "Кадр для GPU готовится в отдельном потоке, а не в потоке игры. Добавляет до одного кадра задержки.",
+    [UI_MENU_VK_RECORDER] = "Поток записи команд",
+    [UI_MENU_VK_RECORDER_DESC] = "Вызовы Vulkan каждого кадра выполняются в отдельном потоке. Автоматически: включён, кроме GPU AMD, на которых некоторые драйверы с ним теряли устройство. Профиль Steam Deck включает его.",
     [UI_MENU_MIRROR_COW] = "Снимок данных GPU при отправке",
     [UI_MENU_MIRROR_COW_NO_MIRROR] = "Нет зеркала: встроенный GPU или «Импорт».",
     [UI_MENU_MIRROR_COW_DESC] = "При подготовке кадра в отдельном потоке: данные вершин и буферов каждого кадра остаются такими, какими были при отправке, и модели не вытягиваются в шипы в начале поворота камеры при больших толпах. Стоит около 1 мс на кадр.",
@@ -1060,6 +1233,10 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_VK_DYN_A2C_DESC] = "Принудительно включает или выключает динамический alpha to coverage. По умолчанию "
                                 "выключен на драйвере AMD для RDNA 2 и более старых GPU, который применяет alpha to "
                                 "coverage, даже когда он выключен, и включён на остальных.",
+    [UI_MENU_VK_DRAW_BARRIER] = "Барьер между отрисовками",
+    [UI_MENU_VK_DRAW_BARRIER_DESC] = "В проходе G-буфера сцены отрисовка со сменой шейдеров начинает новый проход и ждёт "
+                                     "завершения предыдущих. Убирает чёрное мерцание травы на картах RDNA 4 (RX 9000), где "
+                                     "включено по умолчанию.",
     [UI_MENU_VK_SUBGROUP_PIN] = "Фиксировать размер подгруппы",
     [UI_MENU_VK_SUBGROUP_PIN_DESC] = "Фиксирует размер подгруппы шейдера.",
     [UI_MENU_TRACE] = "Журнал производительности", [UI_MENU_TRACE_DESC] = "Пишет время кадров в файл.",
@@ -1067,6 +1244,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_FLIGHT_DESC] = "Хранит короткую историю и сохраняет её, когда кадр подвисает.",
     [UI_MENU_FLIGHT_SPIKE_MS] = "Порог подвисания (мс)",
     [UI_MENU_FLIGHT_SPIKE_MS_DESC] = "Время кадра, которое считается подвисанием.",
+    [UI_MENU_FREEZE_REPORT] = "Отчёт о зависании (с)",
+    [UI_MENU_FREEZE_REPORT_DESC] = "Записывает crash.txt, если столько секунд нет нового кадра, пока игра в фокусе. 0 выключает.",
     [UI_MENU_INPUT_RECORD] = "Запись ввода",
     [UI_MENU_INPUT_RECORD_DESC] = "Пишет ваш ввод в файл для отчёта об ошибке.",
     [UI_MENU_OPEN_LOG] = "Открыть папку журналов", [UI_MENU_OPEN_LOG_DESC] = "Показывает папку с файлами журнала.",
@@ -1105,6 +1284,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_OV_FMT_SIZE] = "%ux%u", [UI_MENU_OV_FMT_SCENE] = "%ux%u, %.0f%%",
     [UI_MENU_OV_FMT_FSR] = "AMD FSR 1, резкость %d%%", [UI_MENU_OV_SCALE_NONE] = "нет (1:1)",
     [UI_MENU_OV_SCALE_BILINEAR] = "билинейное",
+    [UI_MODS_MAP_PIECES] = "Части карты (карта мира из собственной карты игры и изменений модов, собранная при первой загрузке карты)",
+    [UI_MODS_MAP_STALE] = "Части карты в модах изменились после запуска игры. Карта собирается один раз за запуск, поэтому изменение вступит в силу после перезапуска.",
     [UI_MENU_OV_UPSCALER] = "Апскейлер", [UI_MENU_OV_TUP_DLAA] = "NVIDIA DLAA", [UI_MENU_OV_TUP_OFF] = "выкл.",
     [UI_MENU_OV_FMT_TUP_PENDING] = "%s (%s после перезапуска)",
 };
@@ -1169,6 +1350,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_OFF] = "关",
     [UI_MENU_PERF_FPS] = "FPS",
     [UI_MENU_PERF_FULL] = "完整",
+    [UI_MENU_PERF_SCALE] = "性能叠加层缩放",
+    [UI_MENU_PERF_SCALE_DESC] = "调整性能叠加层的大小。调低后，完整面板可放入超宽屏幕的侧边区域。",
     [UI_PERF_LINE_FPS] = "%.0f FPS",
     [UI_MENU_PICTURE_GROUP] = "画面",
     [UI_MENU_OVERLAY_GROUP] = "叠加层",
@@ -1186,10 +1369,11 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_ANISO_8X] = "8x",
     [UI_MENU_ANISO_16X] = "16x",
     [UI_MENU_UPSCALER] = "超分辨率",
-    [UI_MENU_UPSCALER_DESC] = "窗口大于游戏分辨率时画面的放大方式。FSR 比双线性更好地保留边缘和细节。NVIDIA DLSS（RTX 显卡）还会替代游戏抗锯齿：渲染比例为游戏或 100 时用 DLAA，为 75、67 或 50 时用 DLSS 放大。切换到 DLSS 需重启后生效。",
+    [UI_MENU_UPSCALER_DESC] = "窗口大于游戏分辨率时画面的放大方式。FSR 比双线性更好地保留边缘和细节。NVIDIA DLSS（RTX 显卡）和 AMD FSR 4（Radeon RX 9000、7000、6000 显卡）还会替代游戏抗锯齿：渲染比例为游戏或 100 时用原生抗锯齿（DLAA、FSR 4 Native AA），为 75、67 或 50 时放大。切换到或离开 DLSS、FSR 4 需重启后生效。",
     [UI_MENU_UPSCALER_FSR] = "AMD FSR 1",
     [UI_MENU_UPSCALER_BILINEAR] = "双线性",
     [UI_MENU_UPSCALER_DLSS] = "NVIDIA DLSS",
+    [UI_MENU_UPSCALER_FSR4] = "AMD FSR 4",
     [UI_MENU_PICTURE_FIT] = "画面适配",
     [UI_MENU_PICTURE_FIT_DESC] = "当窗口比例与游戏分辨率不一致时（例如 16:9 的游戏运行在 Steam Deck 的 16:10 屏幕上），用黑边保持画面比例，或拉伸铺满整个窗口。",
     [UI_MENU_PICTURE_FIT_KEEP] = "保持（黑边）",
@@ -1257,6 +1441,10 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_HDR_UI_DESC] = "HUD 和本菜单白色的亮度（尼特）。",
     [UI_MENU_HDR_HUE] = "高光色相",
     [UI_MENU_HDR_HUE_DESC] = "明亮颜色向白色偏移的程度，效果类似 SDR（太阳、火焰、发光装甲）；0 保持原有饱和度。",
+    [UI_MENU_HDR_GAMMA] = "阴影曲线",
+    [UI_MENU_HDR_GAMMA_DESC] = "游戏的 SDR 颜色转换为亮度的方式。2.2 伽马与 SDR 显示器的显示一致；sRGB 会提亮暗部，画面显得发灰。",
+    [UI_MENU_HDR_GAMMA_22] = "2.2 伽马",
+    [UI_MENU_HDR_GAMMA_SRGB] = "sRGB",
     [UI_MENU_FPS_LIMIT] = "帧率上限",
     [UI_MENU_FPS_LIMIT_DESC] = "游戏每秒最多绘制的帧数，游戏时钟也随它变化。高于 60 为实验性。",
     [UI_MENU_FPS_30] = "30 FPS",
@@ -1309,6 +1497,26 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_DARK_NIGHTS_DESC] = "夜晚有多亮。更暗和最暗会压暗地面、人物和物体上的夜间光照，夜空保持不变。两者都随光线在黄昏渐入、黎明渐出。立即生效。",
     [UI_MENU_DARK_NIGHTS_DARKER] = "更暗",
     [UI_MENU_DARK_NIGHTS_DARKEST] = "最暗",
+    [UI_MENU_BATTLE_GROUP] = "战斗",
+    [UI_MENU_BATTLE_RESULTS] = "战斗结算",
+    [UI_MENU_BATTLE_RESULTS_DESC] = "战斗结束时显示什么、何时显示。精简会先显示获得的经验值一秒，然后打开战利品窗口，关闭窗口后再显示等级提升、战技和技能的通知。原始为游戏自带：窗口会盖住经验值，或者等所有通知播完才出现。立即生效。",
+    [UI_MENU_BATTLE_RESULTS_STREAMLINED] = "精简",
+    [UI_MENU_TARGET_LINES] = "目标连线",
+    [UI_MENU_TARGET_LINES_DESC] = "战斗中，从每个战斗者到其攻击对象画一条弧线：我方队伍为蓝色，敌人为红色，"
+                                  "正在攻击你的敌人弧线更粗。“攻击你的敌人”只显示较粗的弧线，“仅敌人”不显示我方队伍的弧线。仅在你的角色战斗时显示，过场动画中隐藏。",
+    [UI_MENU_TARGET_LINES_ON_YOU] = "攻击你的敌人",
+    [UI_MENU_TARGET_LINES_ENEMIES] = "仅敌人",
+    [UI_MENU_TARGET_LINES_ALL] = "全部",
+    [UI_MENU_SIM_ONLINE_GROUP] = "在线",
+    [UI_MENU_SIM_ONLINE] = "在线模式",
+    [UI_MENU_SIM_ONLINE_DESC] = "模拟：无需服务器的在线游玩。“连接到服务器”（主菜单中的“在线”）会加入一个只存在于本机的小队，每小时有可赚取材料券的小队任务。关：游戏原本的在线功能，无法连接。联机（与真实玩家一起游玩）和混合（所属军团小队为模拟，好友和私人小队为真人）将随联机插件推出，在此之前按模拟运行。重启后生效。",
+    [UI_MENU_ONLINE_OFF] = "关", [UI_MENU_ONLINE_SIMULATED] = "模拟", [UI_MENU_ONLINE_COOP] = "联机",
+    [UI_MENU_ONLINE_HYBRID] = "混合", [UI_MENU_ONLINE_SOON] = "即将推出",
+    [UI_MENU_SIM_ACTIVITY] = "小队活跃度",
+    [UI_MENU_SIM_ACTIVITY_DESC] = "有多少小队队友在线。跟随本机时钟：深夜最少，傍晚和周末最多。安静：夜里几人，周末傍晚最多约14人。平稳：约7到24人。热闹：夜里约12人，傍晚常常满32人。小队越热闹，完成小队任务越快。几秒内生效。",
+    [UI_MENU_SIM_ACTIVITY_QUIET] = "安静", [UI_MENU_SIM_ACTIVITY_STEADY] = "平稳",
+    [UI_MENU_SIM_ACTIVITY_LIVELY] = "热闹",
+    [UI_MENU_SIM_ACTIVITY_OFF] = "在线模式已关闭。", [UI_MENU_SIM_COOP_NOTE] = "联机模式下只有真实玩家。",
     [UI_MENU_VOLUME] = "音量",
     [UI_MENU_VOLUME_DESC] = "游戏的主音量。",
     [UI_MENU_MOTION] = "体感控制",
@@ -1472,6 +1680,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_PREEMPT_INHERIT] = "仅继承",
     [UI_MENU_REPLAY_ASYNC] = "GPU 帧准备独立线程",
     [UI_MENU_REPLAY_ASYNC_DESC] = "由独立线程而非游戏线程为 GPU 准备帧。最多增加一帧延迟。",
+    [UI_MENU_VK_RECORDER] = "命令录制线程",
+    [UI_MENU_VK_RECORDER_DESC] = "在独立线程上执行每帧的 Vulkan 调用。自动：开启，AMD GPU 除外（部分驱动开启后会丢失设备）。Steam Deck 配置文件会将其开启。",
     [UI_MENU_MIRROR_COW] = "提交时快照 GPU 数据",
     [UI_MENU_MIRROR_COW_NO_MIRROR] = "未启用镜像：集成显卡，或 GPU 内存模式为 Import。",
     [UI_MENU_MIRROR_COW_DESC] = "配合独立线程帧准备：按游戏提交时的状态保留每帧的顶点与存储数据，避免人群密集时转动镜头之初模型被拉成尖刺。每帧约 1 ms 开销。",
@@ -1559,6 +1769,9 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_VK_DYN_VERTEX_DESC] = "强制开启动态顶点输入；默认值取决于 GPU。",
     [UI_MENU_VK_DYN_A2C] = "动态 Alpha 转覆盖",
     [UI_MENU_VK_DYN_A2C_DESC] = "强制开启动态 Alpha 转覆盖。默认：AMD RDNA 2 及更早架构的驱动上为关（该驱动在关闭时仍会应用），其他平台为开。",
+    [UI_MENU_VK_DRAW_BARRIER] = "绘制间屏障",
+    [UI_MENU_VK_DRAW_BARRIER_DESC] = "在场景的 G 缓冲通道中，着色器发生变化的绘制会开启新的通道，并等待之前的绘制完成。可消除 "
+                                     "RDNA 4（RX 9000）显卡上草地闪黑的问题，这些显卡默认开启。",
     [UI_MENU_VK_SUBGROUP_PIN] = "固定子组大小",
     [UI_MENU_VK_SUBGROUP_PIN_DESC] = "固定着色器子组大小。",
     [UI_MENU_TRACE] = "性能日志",
@@ -1567,6 +1780,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_FLIGHT_DESC] = "保留一小段历史记录，在画面卡住时保存。",
     [UI_MENU_FLIGHT_SPIKE_MS] = "卡顿阈值（毫秒）",
     [UI_MENU_FLIGHT_SPIKE_MS_DESC] = "判定为卡顿的帧时间。",
+    [UI_MENU_FREEZE_REPORT] = "冻结报告（秒）",
+    [UI_MENU_FREEZE_REPORT_DESC] = "游戏在前台时，若这么久没有新画面，就写入 crash.txt。0 为关闭。",
     [UI_MENU_INPUT_RECORD] = "输入录制",
     [UI_MENU_INPUT_RECORD_DESC] = "将你的输入写入文件，用于问题反馈。",
     [UI_MENU_OPEN_LOG] = "打开日志文件夹",
@@ -1645,6 +1860,9 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MODS_STATE_ON] = "开",
     [UI_MODS_STATE_OFF] = "关",
     [UI_MODS_STATE_UPDATE] = "有可用更新",
+    [UI_MODS_NEEDS] = "已开启，未加载：需要 %s",
+    [UI_MODS_NEEDS_BAD] = "已开启，未加载：其 mod.json 中的 requires 不是名称列表",
+    [UI_MODS_NUMBERED] = "已开启，未加载：它为新增内容写了编号，而不是名称。%s",
     [UI_MODS_BY] = "作者：%s",
     [UI_MODS_SOURCE] = "安装会从作者页面下载 %.1f MB（%s），并与模组库校验。",
     [UI_MODS_KIND_ROMFS] = "游戏文件。切换后作用于游戏接下来加载的内容（新区域、菜单、进入视野的模型）；修改数据表的模组需重启后生效。使用模组保存的存档，在移除该模组后可能丢失其添加的任务或物品。",
@@ -1655,9 +1873,24 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MODS_STATE_PARTS] = "%d/%d 个部分已启用",
     [UI_MODS_HIDDEN] = "另有 %d 个模组未在此列出：列表只显示 %d 个。XCX Setup 的模组窗口会列出全部。",
     [UI_MENU_TAB_CHEATS] = "金手指",
+    [UI_MENU_TAB_CREDITS] = "制作人员",
+    [UI_CREDIT_ADDED] = "添加者：%s",
+    [UI_CREDIT_PART] = "%s：%s",
+    [UI_CREDIT_BASED] = " · 基于 %s",
+    [UI_CREDIT_AND] = " 和 ",
+    [UI_CREDIT_SEP] = "、",
+    [UI_CREDITS_INTRO] = "制作 XCX Recomp 的人及其贡献（英文）。每项设置的说明也会写出是谁添加的。",
+    [UI_CREDITS_COLLABORATORS] = "合作者",
+    [UI_CREDITS_CONTRIBUTORS] = "贡献者",
+    [UI_CREDITS_MOD_AUTHORS] = "模组作者",
+    [UI_CREDITS_MODS_NOTE] = "感谢这些作者允许我们收录他们的模组。",
+    [UI_CREDITS_MODS_UNREACHABLE] = "暂时无法读取模组库。",
+    [UI_CREDITS_BUILT_ON] = "基于",
+    [UI_CREDITS_THANKS] = "致谢",
     [UI_MENU_CHEATS] = "金手指",
     [UI_MENU_CHEATS_DESC] = "显示「金手指」标签页，可逐项开启金手指。关闭时所有金手指都不生效；已选的会保留到下次。",
-    [UI_CHEATS_CREDITS] = "金手指代码：pspmaster、TomSwitch、ranma99vn、Nic87、zzpong 和 WiduraGoez；Muezaa 收集。感谢！",
+    [UI_CHEATS_CREDITS] = "金手指代码：pspmaster、TomSwitch、ranma99vn、Nic87、zzpong、WiduraGoez 和 TechnoOerba；"
+                          "Muezaa 收集。感谢！",
     [UI_CHEATS_WARN] = "金手指会改变运行中的游戏及其写入的存档。请先备份存档。",
     [UI_CHEATS_NONE] = "此版本游戏没有金手指。模组的金手指放在 mods/<mod>/cheats/ 下，文件名与下方构建对应。",
     [UI_CHEATS_DESC] = "立即生效，每秒 12 次，重启后仍保持开启。",
@@ -1707,6 +1940,9 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MODS_LIST_WRITE_FAILED] = "模组列表写入失败，列表保持不变（原因见日志）。",
     [UI_MODS_CHANGED_UPDATED] = "游戏启动后已更新",
     [UI_MODS_CHANGED_ON] = "游戏启动后已开启",
+    [UI_MODS_IDS] = "分配给内容模组的编号（已变动的显示为黄色，未分到编号的名称显示为橙色；保存在存档目录的 mod-ids.txt 中）",
+    [UI_MODS_MAP_PIECES] = "地图分块（世界地图由游戏自带的地图加上各模组的改动组成，在地图首次加载时拼合）",
+    [UI_MODS_MAP_STALE] = "模组的地图分块在游戏启动后发生了变化。地图每次启动只拼合一次，因此改动要在重启后生效。",
     [UI_CHEATS_LIST] = "显示",
     [UI_CHEATS_LIST_DESC] = "在重编译版自带金手指与 mods 文件夹中的金手指文件之间切换。两个列表的金手指可同时开启。",
     [UI_CHEATS_LIST_BUILTIN] = "内置金手指（%d）",
@@ -1717,6 +1953,19 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_CHEATS_GROUP_CLASH] = "\n\n其他金手指也修改同一段游戏代码：%s。在此选择一项会将它们关闭；开启其中任意一个时，此项会变为“关”。",
     [UI_CHEATS_GROUP_NOTE] = "\n\n这些金手指修改同一段游戏代码，因此只能有一个生效：选择其一，或选择“关”全部关闭。切换立即生效，重启后仍保持。",
     [UI_CHEATS_GROUP_NOW] = "\n\n已开启的金手指：%s",
+    [UI_CHEATS_SESSION_MARK] = "重启前有效",
+    [UI_CHEATS_MARK_PAD] = "%s或右键单击",
+    [UI_CHEATS_MARK_MOUSE] = "右键单击",
+    [UI_CHEATS_SESSION_HINT] = "\n\n%s：仅在游戏重启前开启，下次启动时为关。再按一次：重启后仍保持开启。",
+    [UI_CHEATS_GROUP_SESSION_HINT] = "\n\n%s：所选金手指仅在游戏重启前开启（为关时：开启第一个值，"
+                                     "重启前有效）。再按一次：重启后仍保持开启。",
+    [UI_CHEATS_ALL_OFF] = "全部关闭",
+    [UI_CHEATS_ALL_OFF_DESC] = "关闭两个列表中所有已开启的金手指：需按两次。金手指已设定的数值（资金、道具）保持不变。",
+    [UI_CHEATS_ALL_OFF_COUNT] = "已开启 %d 个",
+    [UI_CHEATS_ALL_OFF_NONE] = "没有开启的",
+    [UI_CHEATS_ALL_OFF_AGAIN] = "再按一次",
+    [UI_NATIVE_JOIN_CODE_PROMPT] = "加入代码",
+    [UI_NATIVE_IN_SQUAD_LABEL] = "在队伍中",
     [UI_CHEATS_GROUP_SPEED] = "移动速度变为这个倍数。",
     [UI_CHEATS_GROUP_SOUL_VOICE] = "延长回应灵魂之声（Soul Voice）提示的时间。",
     [UI_CHEATS_GROUP_AFFINITY] = "每次好感度上升时，上升这个数值。",

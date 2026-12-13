@@ -236,7 +236,7 @@ class BdatMerge(unittest.TestCase):
         exe = cls.dir / ('bdat_merge_check' + ('.exe' if os.name == 'nt' else ''))
         rt = ROOT / 'runtime'
         subprocess.run([path, '-O1', '-Wall', '-Werror', f'-I{rt}', str(ROOT / 'tests/bdat_merge_check.c'),
-                        str(rt / 'bdat_merge.c'), '-o', str(exe)], check=True)
+                        str(rt / 'bdat_merge.c'), str(rt / 'gimk_merge.c'), '-o', str(exe)], check=True)
         cls.cmd = [str(exe)]
 
     @classmethod
@@ -634,6 +634,38 @@ class BdatMerge(unittest.TestCase):
         out, notes, s = self.merge_json(g, ('p', None, [(HASH_STEM % g[0].name, patch)]))   # by its hash, alone
         self.assertEqual(out[0].rows[2][1], 7)
         self.assertEqual([x.rows for x in out[1:]], [x.rows for x in g[1:]])
+
+    def test_english_rows_on_another_languages_text(self):
+        # A mod's English table standing in for a language it has no copy for (runtime/romfs_mods.c, gather): the same
+        # JSON put on that language's file. Every language's file has the same tables and row ids, so the rows it
+        # names are the same rows, its text replaces only theirs, and an added row gets the id it gets in English.
+        def text(lang):
+            t = named(game())
+            for i in range(len(t[0].rows)):
+                edit(t[0], i, 4, b'%s text %d' % (lang, i))
+            return t
+        patch = json.dumps({'patch': True, 'rows': [
+            {'$id': 3, '<55555555>': 'English three'},
+            {'Id': 'NewRow', 'Count': 5, '<55555555>': 'English new'}]})
+        us, us_notes, _ = self.merge_json(text(b'us'), ('m', None, [('T0', patch)]))
+        jp, jp_notes, s = self.merge_json(text(b'jp'), ('m', None, [('T0', patch)]))
+        self.assertEqual((s['leftout'], s['caveat']), ('0', '0'))
+        self.assertEqual(jp[0].rows[2][4], b'English three')
+        self.assertEqual((len(jp[0].rows), jp[0].rows[-1][4]), (len(us[0].rows), b'English new'))
+        self.assertEqual([r[0] for r in jp[0].rows], [r[0] for r in us[0].rows])   # the same row keys, in order
+        self.assertEqual([r[4] for i, r in enumerate(jp[0].rows[:-1]) if i != 2],
+                         [b'jp text %d' % i for i in range(len(jp[0].rows) - 1) if i != 2])
+
+    def test_only_tables_of_only_some_rows_stand_in(self):
+        # bdat_json_is_patch: the serve lets an English table stand in for another language only when it is one
+        if self.cmd[0] == sys.executable:
+            self.skipTest('a C-only check')
+        cases = [('{"patch": true, "rows": []}', 1), ('{"patch": false, "rows": []}', 0),
+                 (to_json(named(game())[0]), 0), ('{"patch": "yes"}', 0), ('not json', 0), ('\udcff', 0)]
+        for i, (text, want) in enumerate(cases):
+            path = self.put('ispatch%d.json' % i, text.encode('utf-8', 'surrogateescape'))
+            r = subprocess.run(self.cmd + ['ispatch', path], capture_output=True, text=True)
+            self.assertEqual(r.stdout.strip(), 'ispatch %d' % want, text[:40])
 
     def test_a_table_of_only_some_rows_on_the_mods_own_copy(self):
         g = named(game())

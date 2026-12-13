@@ -48,6 +48,9 @@ static int save_ok = 1;                         // the last cfg_save_to wrote (o
 // empty default has no fixed value (it depends on the machine); its consumer reads cfg_get and keeps an "unset" branch.
 #define LIVE 1
 #define RESTART 0
+// Credit lines (who built a row, runtime/credits.c) share the row files; the tables here skip them.
+#define CFG_CREDIT(k, v, b, o)
+#define CFG_CREDIT_PARTS(k, v, p)
 
 #define CFG_KEY(k) k,
 #define CFG_INI(k, s) k,
@@ -78,6 +81,8 @@ static const CfgMeta metas[] = {
 #undef CFG_KEY
 #undef CFG_INI
 #undef CFG_ROW
+#undef CFG_CREDIT
+#undef CFG_CREDIT_PARTS
 
 static int is_known(const char *key) {
     for (size_t i = 0; i < sizeof known / sizeof *known; i++)
@@ -228,11 +233,13 @@ int cfg_load(const char *path) {
 // at 1280x720 with its own 5/6 scene, letterboxed in the 16:10 screen (XCX_PICTURE_FIT) until the game draws 16:10
 // itself; fullscreen and vsync, as gamescope composes Game Mode; 40 fps, which divides 40 Hz (and 120 Hz on the OLED).
 // Measured on an OLED (docs/steam-deck.md): with these values alone the game thread's CPU work holds the Deck to
-// about 37 fps in the open and 33 in New Los Angeles, under the 40 limit; with REPLAY_ASYNC on it holds 40 in both,
-// which the doc recommends.
+// about 37 fps in the open and 33 in New Los Angeles, under the 40 limit; with REPLAY_ASYNC on it holds 40 in both.
+// There the Vulkan replay thread is the limit (about 96% busy in New Los Angeles at 60), so the profile also turns on
+// the recorder thread (VK_RECORDER, off on other AMD GPUs): 46 to 58 fps in New Los Angeles at 60, a 50 minute run
+// and about 100 menu opens under RADV without a device loss.
 static const struct { const char *key, *value; } DECK[] = {
     {"FULLSCREEN", "1"}, {"WINDOW_SIZE", "1280x800"}, {"OUTPUT_RES", "1280x720"}, {"RENDER_SCALE", "game"},
-    {"VK_PRESENT", "fifo"}, {"FPS_LIMIT", "40"},
+    {"VK_PRESENT", "fifo"}, {"FPS_LIMIT", "40"}, {"REPLAY_ASYNC", "1"}, {"VK_RECORDER", "1"},
 };
 static int profile = -1;   // 0 none, 1 Steam Deck
 

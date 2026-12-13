@@ -1,0 +1,101 @@
+# Character creator: Mustache and Beard styles
+
+What the Mustache and Beard rows of the creator's Hair tab do with the facial hair head mod installed, how the game draws and stores facial hair, and what the hooks cost. The head mod itself is in [facial-hair-mod.md](facial-hair-mod.md); hairstyles and the creator's UI object are in [character-creator.md](character-creator.md). All addresses are offsets in the 2.0.0 `main`.
+
+The hooks (`recomp/avatar_beard.py`, `runtime/avatar_beard.c`) exist only in builds lifted with `gen.py --avatar-hair-hook` from the 2.0.0 `main`. They cover the creator and, in the field, the player's own avatar on foot and in a Skell's cockpit ("The field"). Party members, hired avatars and a cutscene's copy of the avatar show the game's own facial hair, with the mod's numbered styles off.
+
+## What the player gets
+
+With the mod installed and enabled, every male face (0 to 6) has both rows, and the Mustache grid holds none plus one item per mustache style, the Beard grid none plus one item per beard style. The counts are the `upper` and `lower` lines of the mod's `facial-hair-styles.txt`, limited to 4 and 8 (the most `tools/beard_mod.py` builds). Style n is the same shape on every face ([facial-hair-mod.md](facial-hair-mod.md), "The style list").
+
+- The cursor on an item shows that style on the avatar; A picks it and the game's check mark moves to it. B, another category, another tab and opening the grid again keep the pick, and the grid opens with the cursor on it.
+- Icons: every style item shows the game's own icon of the face's second item (its own facial hair). There is no picture per style and no number. The rows are usable without pictures because the avatar shows the item under the cursor; telling styles apart in the grid needs the cursor. Pictures per style come later.
+- Female faces, and every face without the mod, have the game's own rows.
+
+Without the mod the game's `HigeType` per male face is 0, 1, 1, 2, 2, 2, 2 (0: no facial hair rows, 1: Beard only, 2: both), so faces 0 to 2 lose rows the mod gives them.
+
+## How the game draws and stores facial hair
+
+- A head's facial hair is named components: `higeUA` to `higeUD` for the mustache, `higeDA` to `higeDD` for the beard. The game draws such a mesh only while its component's float is 1. The model controller's facial-hair loop (`main+0x32c8a4`, controller in x0) finds the components by name and the setter `main+0x962e24` stores the float (x0 the finder, w1 the index, s0 the value; entries of `0xb0` bytes at the finder's `+0x10`, the float at `+0xa4`, the count at `[finder]+0x74`).
+- The choice is two bits of the avatar record, byte `+0x57` bits 5 (Mustache) and 6 (Beard): on or off, no style number. The creator's words are `UI+0x714` and `+0x718`; the record loader (`main+0x769ee0`) sets them to 0 or 1 on every apply.
+- The grid's item loop (`main+0x76dd90`) loops over a vector of item ids, two for these grids. The pick handler (`main+0x778b90`) stores the picked item in `UI+0x714` or `+0x718`.
+- The category list asks the face's `HigeType` (reader `main+0x5461e8`, return address `main+0x76d814`) to decide which rows the face has.
+
+The mod adds numbered components `higeU<n>` and `higeD<n>` to the seven male heads. They start at 1, and the game never sets them.
+
+## What the hooks do
+
+- **Rows.** Asked by the category list, a male face's `HigeType` is 2 while the mod's manifest has styles.
+- **Grids.** After the `ldp` that loads the id vector's begin and end, the end moves so the loop runs once per item; an item past the vector gets the vector's second id, which is where its icon comes from.
+- **Picks.** The pick handler's item is kept. The creator UI's update writes it back to `UI+0x714` and `+0x718` (the record loader collapses them), which keeps the check mark and the grid's cursor on it.
+- **Preview.** While a Mustache or Beard grid has the focus (`UI+0x758`), the update reads the grid's cursor. When the item the avatar should draw changes, it sets bit 2 of the controller's dirty word (`+0x2c0`; controller `[[[UI+0x69b30]+0x28]+0x7e8]`) so the facial-hair loop runs again. A new controller (after a hairstyle or colour change) counts as a change.
+- **Components.** Each time the loop sets a `hige` component, the hook sets the head's whole list: on the creator's avatar the numbered component of the item picked or under the cursor is 1 and every other `hige` component is 0, the game's own included. In the field the player's own avatar gets the styles of its record's line of the picks file the same way ("The field"). On any other model the numbered components are 0 and the game's own are left to the game, so a hired avatar or NPC on the same head file never shows every style at once.
+- **Records.** The record loader's hook tells a preset, an edit and a saved avatar apart. A record that differs from the last in at most 6 bytes (a slider step) is the player's edit and keeps the picks. The first record that differs in more after the base selection is the preset the player chose and starts with what it says: a face's own style (faces 3 to 6) or style 1 when its bit is on. Any later record that differs in more is a saved avatar, which gets its line of the picks file, or the same avatar with another hairstyle, which keeps the picks. Records the game loads while the cursor is on an item are previews and change nothing.
+- Going back to the base selection clears everything.
+- With the test hooks on, test key `XCX_BEARD_TRACE=1` logs the picks, the records loaded, what the avatar draws, which field models are the player's, and every 600 ticks how often the hooks ran and what the player-model looks cost.
+
+## The picks file
+
+`<profile>/facial-hair.txt`. The first line is `xcx-facial-hair-sidecar 2`, then one line `<key> <Mustache style> <Beard style> <styles>` per avatar, the line used the longest time ago first. The key is an FNV-1a hash of the avatar record (the `0x94` bytes at `UI+0xac`) without the two on/off bits. The styles are the `styles` line of the mod's manifest when the picks were made ([facial-hair-mod.md](facial-hair-mod.md), "The manifest"); both are 16 hex digits, and styles of `0000000000000000` are not known.
+
+- A file that starts with `xcx-facial-hair-sidecar 1` (from earlier builds: lines without the styles) is read as lines of unknown styles and written as version 2.
+- A saved avatar whose line has other styles than the installed mod's keeps its line as it is and wears no style until the player picks one, which replaces the line. One log line says so. A line of unknown styles is worn, and takes the installed mod's styles.
+- A manifest without the `styles` line (a mod built before it) makes every line count as the mod's, with one log line a run.
+
+- A change (a pick, an edit of an avatar that wears a style, a saved avatar's line moved last) is written once a second passed without another (60 ticks, checked by the creator's update), when the creator closes (the first present after it is gone) and when the game exits (the window closed, the game's own exit, the end of a `--seconds` run).
+- A line the file has is never renamed, since a saved game can hold the record it is for: an edit of that avatar adds a line, and the 512-line limit bounds the file. Only a line this visit added and that is not written yet takes the edit's key, so a slider dragged in one go leaves one line.
+- It holds at most 512 lines. A new line beyond that drops the one used the longest time ago, with a log line.
+- A file this build cannot read whole is left as it is, and the picks of that run are not kept (one log line): another first line, more than 512 lines, a file that exists but cannot be opened, or a read that fails partway. Lines that are not ours (another shape, a style above the limits) are skipped and dropped at the next write.
+- Limits: two avatars whose records differ only in the two bits share a line. An avatar saved from the creator's save list less than a second after a pick, and edited before that pick is written, loses its line to the edit's key.
+
+## The field
+
+The game keeps the player's avatar record in its game data object (the pointer at `main+0x1DC1408`, the one `runtime/mod_state.c` reads), `0xf8` bytes in, in the `0x94` byte layout the creator edits. Its key finds the line the creator wrote, so the field needs no file of its own. The field reads the picks table in memory under the lock the creator's hooks change it under, so it sees a pick before the file has it (the file is written a second after the last change), and never half a line. A line whose picks were made from another list of styles than the installed mod's wears nothing in the field either. `runtime/avatar_beard.c` reads that record at most once every 30 ticks while facial-hair loops run, and only while the picks file has a style for it does it ask which model is the player's.
+
+Which model is the player's is `runtime/player_model.c` (`player_model_is_players`), the one place that answers it:
+
+- Every avatar model the game builds has a holder record: the controller's address, then the word `0x0000010100000008`, and 96 bytes before the controller's address a pointer to the request the model was built from. The request's first word is the vtable at `main+0x1c4a368`, and its name is inline at `+0x20`: `myAvatar` for the player on foot, `cockpit_myAvatar` in a Skell's cockpit.
+- Nothing points from a controller to its holder. Every holder record seen sits `0xb28` bytes into a 4 KiB page of the alias region, so a controller not known yet is looked for by reading that one word of each mapped page within 32 MiB of it (`mem_alias_runs` in `runtime/memory.c`, which holds the memory lock for a few thousand pages at a time and skips pages the game has not mapped).
+- Every holder a look finds is kept, the player's and the others', up to 256. A look keeps at most 64, two of them for the controller asked about wherever they come in address order, so a crowd of other models' holders cannot push its own out; a look that leaves holders out is logged. A full list is logged and starts again.
+- An answer from the list reads its holder again first: it must still hold that controller, the tag and the same request. A kept holder answers for 1 s after the look that found it; a question after that looks again.
+- Two holders for one controller that give different answers (one names the player's model, the other not), both in one look or one in a look and the other still holding in the list, answer nothing: that controller is not known and leaves the list. The game may free a model without clearing its holder, and a model built later at the same address gets a holder of its own, so neither is trusted. Two that agree answer: that is the player's model freed and built again at the same address, after a cutscene or an area load, which leaves two `myAvatar` holders. Within the second after its look a freed model's holder still answers.
+- A controller found not known is answered not known without another look for 100 ms. The list is asked first, so a holder another look found answers at once; one that appears with no other look is found at most 100 ms late.
+- The question is asked once per facial-hair loop, for a male avatar's controller only (flags `+0x2bc` & `0x1c` is `0xc`), and only while the player's record has a style. A model whose holder is not found keeps the game's look.
+
+What was measured (Linux, the template save, NLA Commercial District, several boots):
+
+| | |
+|---|---|
+| Holder records found | 1 to 3 per boot, all avatars; NPC models have none |
+| Holder distance from its controller | read in the game: `+0x41718` (on foot, 0.26 MiB), `+0x811718` (8.1 MiB), `+0xc81318` (cockpit, 12.5 MiB). The farthest per run in the trace: 13.5 to 18.7 MiB (13,871 to 19,105 KiB) over 12 runs with picks at the NLA plaza and at the save's own spot, 7 on one machine and 5 on another, both Linux |
+| One look (32 MiB either side) | 6,000 to 13,000 mapped pages, 0.2 to 0.6 ms: 200 to 510 µs on a desktop (i7-12700K), 580 to 620 µs on a laptop (RTX 2070 Max-Q), the trace's look time over its looks per run |
+| Names seen | `myAvatar`, `cockpit_myAvatar` |
+
+A look reads 32 MiB on either side of the controller: the farthest holder moved by 5 MiB between runs, and 32 MiB leaves 13 MiB above the farthest seen.
+
+Evidence: `main` holds the string `myAvatar` once (`main+0x1787414`), passed to `main+0xfb4` from three places between `main+0xc3b34` and `main+0xc3d18`, and the format `cockpit_%s` (`main+0x177f33e`); the requests read in the game carry those names. The `0xb28` offset is measured only: every holder seen ended in it and named its controller, and the code that allocates holders was not read. A holder elsewhere is not found and that model keeps the game's look; the trace logs the farthest holder found, so a change shows.
+
+Limits: the dirty bit cannot rerun the facial-hair loop from inside it, so a model asked about before its holder exists stays unstyled until the game builds it again. A Skell's cockpit copy and the on-foot model each get their own look.
+
+Nothing ties a holder to its model: a freed model's holder that a look meets on its own (the new model's holder not written yet) still answers for the model now at its controller's address, and gets a fresh second.
+
+## What the hooks cost
+
+| Hook | Runs | Cost |
+|---|---|---|
+| Component setter entry `main+0x962e24` | each time any model's controller sets a named head component: when a model is built and when its dirty bit is set, not per frame | a name that is not `hige*`: three loads and a 4-byte compare. A `hige*` name: one pass over the head's components (a few dozen) |
+| Facial-hair loop entry `main+0x32c8a4` | once per loop run | one thread-local store |
+| `HigeType` reader entry `main+0x5461e8` | each call of the reader | one compare of the return address |
+| Grid item loop, after two instructions per grid | while a Mustache or Beard grid is built | one call per item |
+| Pick handler, record loader | once per pick or apply | a record hash; no file access |
+| Component setter, field | as above, outside the creator | without picks for the player's record: the feature check (`feature_on`), `frame_step_ticks` and two atomic loads, and at most once per 30 ticks a record hash and a lookup under a lock (`side_find`). With them: one question per facial-hair loop of a male avatar: a bsearch and a 112-byte read when the model's holder was found in the last second; else a scan of 16 entries, and one look (0.2 to 0.6 ms) unless the model was found not known in the last 100 ms |
+| Creator UI update `main+0x768d50` (`runtime/creator_ui.c` calls `avatar_beard_tick`) | each frame while the creator is up; never otherwise, since it is the creator's own update | without the mod: two atomic loads and a compare. With it: about twenty loads, and the picks file's write a second after a change |
+| Each present (`runtime/boot.c` `rt_frame_presented` calls `avatar_beard_present`) | every frame | one atomic load; the picks file's write once, at the first present after the creator closed with a change not written |
+
+The manifest is read once at start and again only when the enabled mods change (`romfs_mods_generation`).
+
+## A mod without the hooks
+
+The numbered components start visible, so the head mod on a build without these hooks would show every style at once on every male head. On such a build `runtime/romfs_mods.c` keeps a mod folder that holds `facial-hair-styles.txt` in the enabled list but does not serve its files: `romfs_mod_declines` and `romfs_mod_file` leave them to the game's archive, so the game reads its own heads, and the other mods' files are served as usual. The log says `... is a facial hair head mod, and this build has no facial hair hooks: the game reads its own heads`.
+
+The build says whether it has the hooks through `avatar_beard_hooks_built()`. The runtime library is built before any game is lifted (`tools/build_game.py --make-runtime-lib`), so `romfs_mods.c` holds only a weak copy that returns 0. `gen.py` adds a copy that returns 1 to `main_table.c` when it lifts the verified 2.0.0 `main` with `--avatar-hair-hook` (`recomp/avatar_beard.py`, `TABLE_TEXT`). The install step compiles that file next to the generated code, and the linker takes it over the weak one. When the flag is given but `main` is not the verified 2.0.0 one, `gen.py` leaves the function out and prints why. A lift whose `--modules` leaves out `main` keeps the `main_table.c` of the last lift of `main`.

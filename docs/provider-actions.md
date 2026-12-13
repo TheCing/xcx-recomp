@@ -4,7 +4,7 @@ Your Lua package can add transient action buttons to F1/Esc → Mods, send typed
 
 ## Register actions
 
-Keep your existing package and settings declaration. Add at most four actions with stable IDs, labels and an optional `provider=true` gate. Supply a `ui.action` handler. An actions-only page may use `fields={}`. Settings schema and Lua API remain version 1; actions are an optional declaration extension.
+Keep your existing package and settings declaration. Add at most eight actions with stable IDs, labels and an optional `provider=true` gate. Supply a `ui.action` handler. An actions-only page may use `fields={}`. Settings schema and Lua API remain version 1; actions are an optional declaration extension.
 
 ```lua
 return {

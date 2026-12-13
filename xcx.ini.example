@@ -6,8 +6,8 @@
 
 [display]
 # Device profile: auto (the Steam Deck when this is one), desktop or deck. On a Steam Deck the keys this file does not
-# set default to fullscreen = 1, window_size = 1280x800, output_res = 1280x720, render_scale = game, vk_present = fifo
-# and fps_limit = 40. docs/steam-deck.md recommends replay_async = 1 there as well. Read at start.
+# set default to fullscreen = 1, window_size = 1280x800, output_res = 1280x720, render_scale = game, vk_present = fifo,
+# and to fps_limit = 40, replay_async = 1 and vk_recorder = 1. Read at start.
 # device_profile = auto
 # Presentation mode: mailbox (default when the driver offers it, vsync otherwise), fifo (vsync) or immediate.
 # vk_present = mailbox
@@ -42,16 +42,22 @@
 # colour management; without it the picture stays SDR). The game's tonemap keeps highlights up to hdr_peak_nits (your
 # display's peak); hdr_game_nits is the picture's white (paper white, 203 is the HDR reference) and hdr_ui_nits the
 # HUD's and the menu's. hdr_hue (0 to 100) is how far bright colours turn towards white as they do in SDR. hdr is read
-# at start, the others at once. brightness above still sets the game's exposure in HDR.
+# at start, the others at once. brightness above still sets the game's exposure in HDR. hdr_gamma is the curve that
+# turns the game's SDR colours into light: 2.2 (a 2.2 power, as SDR monitors show them) or srgb (the piecewise sRGB
+# curve, which lifts dark tones).
 # hdr = 0
 # hdr_peak_nits = 1000
 # hdr_game_nits = 203
 # hdr_ui_nits = 203
 # hdr_hue = 50
+# hdr_gamma = 2.2
 
 # Performance overlay in the top right corner: off, fps, or full (frame rate, mean and longest frame time). F2
 # (while no button is bound to it) or F10 cycles the modes in game, as do both stick clicks (L3 + R3) on a controller.
 # perf_overlay = off
+# Size of the performance overlay in percent (50 to 125). Lower it to fit the full panel in an ultrawide sidebar.
+# Changes while the game runs take effect at once.
+# perf_overlay_scale = 100
 
 [graphics]
 # Console mode reported to the game: docked or handheld. Handheld also makes the controller the handheld one. Read at
@@ -64,7 +70,10 @@
 # Scaling to the window when it is larger than the game resolution: fsr (AMD FSR 1) or bilinear, and FSR's sharpening
 # from 0 (off) to 100. Changes while the game runs take effect at once. dlss (NVIDIA RTX cards, nvngx_dlss.dll next to
 # xcx.exe) also runs DLSS on the 3D scene in place of the game's FXAA: DLAA at render_scale game or 100, DLSS upscaling
-# below; the window scaling stays FSR 1. Switching to or from dlss takes effect after a restart.
+# below; the window scaling stays FSR 1. fsr4 does the same with AMD FSR 4 (Radeon RX 9000, 7000 and 6000 cards;
+# amd_fidelityfx_loader_vk.dll and amd_fidelityfx_upscaler_vk.dll next to xcx.exe, amd_fidelityfx_upscaler_vk.so next
+# to xcx on Linux): Native AA at render_scale game or 100, FSR 4 upscaling below; elsewhere the game keeps its FXAA.
+# Switching to or from dlss or fsr4 takes effect after a restart.
 # upscaler = fsr
 # sharpness = 80
 # Anisotropic filtering: 0 keeps the game's own level; 2, 4, 8 or 16 force it on mipmapped textures with linear
@@ -130,6 +139,26 @@
 # people and things and keep the night sky as it is; it fades in at dusk and out at dawn with the light, with any
 # dawn_dusk. Takes effect at once. Game version 2.0.0 only.
 # dark_nights = original
+# What a fight's end shows, and when (the Game tab's Battle results). original (default) is the game's own: the Battle
+# Spoils window opens over the EXP gained, or waits until the last Rank Up, Art or Skill notice is gone. streamlined
+# shows the EXP for a second, then the window, then the notices once it is closed. Takes effect at once. Game version
+# 2.0.0 only.
+# battle_results = original
+# Target lines (the Game tab's Target lines): off (default), on_you, enemies or all. In a fight, an arc from each
+# fighter to the one it is attacking, colored by side: all shows the party's and the enemies', enemies only the
+# enemies', on_you only the enemies attacking the character you control. Shown while that character fights; hidden in
+# cutscenes. Takes effect at once. Game version 2.0.0 only.
+# target_lines = off
+# Online mode (the Game tab, group Online): off (default) leaves online play as the game has it. simulated lets
+# Connect to Server join a squad that lives on this computer, with no server; nothing connects to the internet. coop and
+# hybrid hand all or part of online play to a co-op add-on (docs/sim-online/coop.md); without one they run as
+# simulated. Takes effect when the game next starts. Game version 2.0.0 only.
+# online_mode = off
+# Squad activity (the Game tab, under Online mode): how many squad mates are online, following this computer's
+# clock (quietest overnight, busiest in the evening and at weekends). quiet: a few at night, up to about 14 on weekend
+# evenings; steady (default): about 7 to 24; lively: about 12 at night and often the full 32 in the evening. Busier
+# squads finish squad tasks faster. Takes effect within a few seconds.
+# sim_activity = steady
 
 [audio]
 # none mixes without opening an audio device.
@@ -212,8 +241,9 @@
 # in the game's save (docs/mod-state.md). 0 turns this off: mods' flag ids then reach the game's own flag storage.
 # Default: 1. Read once at start.
 # mod_state = 1
-# Map regions a game-file mod adds by shipping a SEG_TerminalZone<id> table (docs/regions.md). 0 turns this off: such
-# tables are not looked for and the game runs its own region code only. Default: 1. Read once a boot.
+# Map regions a game-file mod adds by shipping a SEG_TerminalZone<id> table, and a mod's own minimap and map screen
+# tiles (docs/regions.md). 0 turns this off: such tables are not looked for, the tiles aren't served, and the game runs
+# its own region code and reads its own map files only. Default: 1. Read once a boot.
 # region_tables = 1
 # Save folder. Default: the profile folder next to xcx.exe, else the one the build was made with. A relative path is
 # relative to the folder of xcx.exe; --profile on the command line overrides this.
@@ -244,6 +274,9 @@
 # With replay_async = 1: the mirrored vertex and storage data of each frame is read as of the game's submit
 # (copy-on-write), so models do not stretch into spikes at the start of camera pans with large crowds (1 = on).
 # mirror_cow = 0
+# A thread of its own makes the Vulkan calls of each frame, 0 or 1. Default: on, except on AMD GPUs (on for the
+# Steam Deck's profile).
+# vk_recorder = 1
 # 1 lifts the virtual core gate: guest threads run without the console's limit of one thread per core.
 # free_cores = 0
 # Windows timer resolution of 1 ms for steadier frame pacing (0 = the Windows default).
@@ -315,13 +348,14 @@
 # Vulkan.
 # Vulkan validation layer: checks every call and slows the game down a lot. Needs the layer installed (Vulkan SDK).
 # vk_validation = 0
-# A thread of its own makes the Vulkan calls of each frame, 0 or 1. Default: on, except on AMD GPUs.
-# vk_recorder = 1
 # Dynamic vertex input, 0 or 1. Default: on, except on Intel's older integrated GPU drivers (Vulkan 1.3.215 and older).
 # vk_dyn_vertex = 1
 # Dynamic alpha to coverage, 0 or 1. Default: on, except on AMD's driver for RDNA 2 and older (RX 400 to RX 6000),
 # which applies alpha to coverage while the dynamic state says off.
 # vk_dyn_a2c = 1
+# Barrier between draws, 0 or 1: in the scene's G-buffer pass, a draw whose shaders change starts a new pass and waits
+# for the draws before it. Default: on for AMD RDNA 4 (RX 9000), where grass flickered black without it; off elsewhere.
+# vk_draw_barrier = 0
 # Pin the shader subgroup size to 32 when the GPU allows it.
 # vk_subgroup_pin = 1
 
@@ -336,3 +370,6 @@
 # Game state in the log (docs/state-log.md): where you are in the game and what changes while you play, as ids and
 # numbers, so a bug report can be rebuilt as a save. 0 turns it off. Default: 1.
 # state_log = 1
+# Freeze report: crash.txt (kind freeze) when no frame is presented for this many seconds while the window is visible
+# and in focus; the game keeps running. 0 to 120, 0 off.
+# freeze_report = 15

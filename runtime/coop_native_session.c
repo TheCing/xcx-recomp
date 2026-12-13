@@ -167,7 +167,7 @@ static int boundary(Cpu *c,uint64_t controller) {
     return field(world,0xcf0)==controller && field(world,0xcf8)!=0 &&
         field(MAIN(0x1e0cc48),0)==root && field(root,0x78)==world;
 }
-static int online_mode(void);
+static int online_link_enabled(void);
 /* The close of a session, from close_request to the retirement of the original session objects.
    started: when it began. quiet: the modules were quiet once and the close was handed to the original (V443).
    forced: it was not finished CLOSE_WATCHDOG_MS later and the original session was closed without them
@@ -178,7 +178,7 @@ static void close_request(const char *why) {
     if(!live.closing)rt_log("native session: closing: %s",why);
     if(!live.closing){uint64_t now=plat_now_ms();closing_state.started=now?now:1;}
     /* V437 online: the other computer is told now (transport farewell). */
-    if(!live.closing && online_mode() && live.transport && xcx_native_session_transport_farewell(live.transport))
+    if(!live.closing && online_link_enabled() && live.transport && xcx_native_session_transport_farewell(live.transport))
         rt_log("online: the other player was told that this game left the session");
     live.closing=1;
     if(live.control && !live.gsm_created)(void)xcx_local_control_request_close(live.control);
@@ -348,7 +348,7 @@ static int dispatch_packet(void *unused,Cpu *c,uint64_t peer,const void *bytes,s
                         with corrected "key=" and "peer=" lines.
    Nothing else of the session differs from split-screen. */
 static struct { int enabled; uint64_t control_checked,control_stamp,status_ms; unsigned state,quality_logged,interrupted; } online;
-static int online_mode(void) { return online.enabled; }
+static int online_link_enabled(void) { return online.enabled; }
 static int hex_key(const char *text,unsigned char *key) {
     if(!text || strlen(text)!=2*XCX_NATIVE_NET_KEY_BYTES)return 0;
     for(unsigned i=0;i<2*XCX_NATIVE_NET_KEY_BYTES;i++) {

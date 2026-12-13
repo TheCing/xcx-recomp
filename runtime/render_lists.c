@@ -1,5 +1,5 @@
-// The render job and its command lists against the slot flip (XCX DE 2.0.0; recomp/render_lists.py adds the hooks for
-// that build alone).
+// The render job and its command lists against the slot flip, and the map objects' frame step against the render
+// thread's setup (XCX DE 2.0.0; recomp/render_lists.py adds the hooks for that build alone).
 //
 // The game records the render-state commands its render job makes into command lists in two slots and replays the
 // previous slot's lists on the render thread. main+0x2a2a50 opens a list: it stores the slot's write pointer as the
@@ -27,9 +27,10 @@
 // (the game's mode without the worker, main+0x271ff4), it ends before that thread can flip.
 //
 // Cost: an atomic add and a few loads per job and per flip, plus their rt_call; the open and close hooks test two
-// globals. The flip waits only in the first seconds, for at most tens of milliseconds in our runs. A flip that has
-// waited WAIT_LIMIT_MS goes ahead with the job running and turns the waits off for the rest of the run (logged), so a
-// job that waits for the render thread costs one stall, never a hang.
+// globals; the map objects' frame step, one load per frame. The flip waits only in the first seconds, for at most
+// tens of milliseconds in our runs. A flip that has waited WAIT_LIMIT_MS goes ahead with the job running and turns
+// the waits off for the rest of the run (logged), so a job that waits for the render thread costs one stall, never a
+// hang.
 //
 // Test keys (runtime/cfg_rows/test_render_lists.inc; environment only, not in builds made with --no-test-hooks):
 //   XCX_RENDER_LIST_WATCH=1        the flip does not wait; the first LOGGED flips that meet a running job are logged.
@@ -85,6 +86,31 @@ static void setup(void) {
                DELAYED_CLOSES, delay_ms);
 #endif
     __atomic_store_n(&setup_state, 2, __ATOMIC_RELEASE);
+}
+
+// The map objects' frame step (main+0x28ac40; a frame listener's per-frame method, main+0x29493c, ends by
+// tail-calling main+0x272864, which tail-calls it) walks the per-frame lists of the map object manager, whose pointer
+// is at main+0x20d3d70, without checking it. The render thread makes that manager in the graphics setup the render
+// system queues for it at start (main+0x271ce8 queues main+0x272900, which calls main+0x287eb0), so when the render
+// thread is slow to start the step can come first and read near address 0, the frame slot's list count at 0x44050
+// plus a multiple of 0x3c010 (a FIFO swapchain on a display that takes a present only every 250 ms). The functions
+// that read the pointer directly (main+0x281450, main+0x285520, main+0x28d2f0) return early on null; the hook does
+// the same: no manager, nothing to step. The skip count is a plain int: at worst a race would miscount a log line.
+#define MAP_OBJECT_MANAGER (MAIN + 0x20d3d70)
+static int map_objects_skipped;
+
+int rt_map_objects_frame(Cpu *c) {
+    (void)c;
+    if (LD64(MAP_OBJECT_MANAGER)) {
+        if (map_objects_skipped)
+            rt_log("render lists: the map objects' frame step skipped %d frame(s) until the render thread had made "
+                   "their manager", map_objects_skipped);
+        map_objects_skipped = 0;
+        return 0;
+    }
+    if (!map_objects_skipped++)
+        rt_log("render lists: the map objects' frame step came before their manager (main+0x20d3d70): skipped");
+    return 1;
 }
 
 // Runs the job itself (the hook returns 1 so the generated body is skipped), counted, with no flip under way.

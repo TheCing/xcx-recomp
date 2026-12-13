@@ -2,14 +2,10 @@
 // moving the party (a warp to coordinates, the game's own fast travel by jump id, a saved test spot), for tests that
 // need a place and a view. Test plan lines drive it; with no test key set none of it runs.
 //
-// The camera. The scene's draws share one 0x300-byte vertex c3 block (vk_dlss.c "the scene camera block"): rows 0-2 the
-// view (3x4, world to view), rows 3-6 an OpenGL projection (row 6 = (0, 0, -1, 0)), rows 7-10 the view-projection.
-// vk_exec_draw hands every draw's c3 binding here (world_probe_note_draw, behind TEST_HOOKS_ON()) while the capture is
-// on; per frame the perspective block the most draws used is the scene camera (light shadow cameras are perspective
-// too, but draw less), and its view gives the camera position (-R^T t) and the way it looks (-row 2: the view looks
-// down -Z). Works with or without DLSS, indoors and out. It is the frame as drawn, one game frame behind the game's own
-// camera while it moves. The capture is on with XCX_CAM_LOG, XCX_CAM_PROBE, or a plan with a cam, warp, jump, turn,
-// spot or spotsave line.
+// The camera: scene_camera.c captures the view and projection the scene was drawn with; its view gives the camera
+// position (-R^T t) and the way it looks (-row 2: the view looks down -Z). It is the frame as drawn, one game frame
+// behind the game's own camera while it moves. The capture is on with XCX_CAM_LOG, XCX_CAM_PROBE, or a plan with a cam,
+// warp, jump, turn, spot or spotsave line.
 //
 //   XCX_CAM_LOG=<presents>   log "cam: n=<present> w=<world s> pos X Y Z look X Y Z yaw Y pitch P fovy F" that often
 //                            (1 to 1000000)
@@ -39,6 +35,7 @@
 #include "input.h"
 #include "input_map.h"
 #include "platform/platform.h"
+#include "scene_camera.h"
 #include "test_hooks.h"
 #include "vk.h"
 #include <math.h>
@@ -47,26 +44,13 @@
 #include <string.h>
 #include <time.h>
 
-#define CAM_SIZE 0x300u
 #define POS_LIMIT 1e5f     // a position further out than this in any axis is not a place in the game (dev_warp.h)
 
 static float wrap180(float a) { return remainderf(a, 360.0f); }   // any finite angle into [-180, 180]
 
-// ---------------------------------------------------------------- camera
-typedef struct { uint64_t addr; unsigned n; float m[24]; } CamCand;   // m: rows 0-5 (view, projection rows 0-2)
-enum { CAM_CANDS = 8, CAM_REJECTS = 64 };
-static struct {
-    int on;                       // -1 not read yet
-    unsigned every;
-    uint64_t frame;               // the render frame the candidates belong to
-    CamCand c[CAM_CANDS];
-    int nc;
-    uint64_t rej[CAM_REJECTS];    // this frame's 0x300 blocks that are not perspective cameras: not read again
-    int nrej;
-} CR = {-1, 0, 0, {{0}}, 0, {0}, 0};
-
-static PlatMutex cam_lock = PLAT_MUTEX_INIT;
-static struct { int ok; uint64_t frame; float pos[3], look[3], yaw, pitch, fovy; } CAM;
+// ---------------------------------------------------------------- camera (captured by scene_camera.c)
+static unsigned cam_every;   // XCX_CAM_LOG: a "cam:" line every that many presents
+static int cam_wanted;       // the probe asked for the camera (an overlay asking does not change the probe's waits)
 
 static void cam_init(void) {
     const char *e = test_key("XCX_CAM_LOG");
@@ -76,93 +60,33 @@ static void cam_init(void) {
         rt_log("world probe: XCX_CAM_LOG=%s is not a count of presents (0 to 1000000); ignored", e);
         every = 0;
     }
-    CR.every = (unsigned)every;
-    CR.on = CR.every > 0 || test_key_set("XCX_CAM_PROBE");
+    cam_every = (unsigned)every;
+    if (cam_every > 0 || test_key_set("XCX_CAM_PROBE")) cam_wanted = 1, scene_camera_want();
 }
 
-static void cam_publish(void) {
-    int best = -1;
-    for (int i = 0; i < CR.nc; i++) if (best < 0 || CR.c[i].n > CR.c[best].n) best = i;
-    CR.nc = 0, CR.nrej = 0;
-    if (best < 0) return;
-    const float *m = CR.c[best].m;
-    // world to view: v = R p + t, rows i = (R_i0, R_i1, R_i2, t_i); the camera is where v = 0
-    float pos[3], look[3];
-    for (int j = 0; j < 3; j++) pos[j] = -(m[0 + j] * m[3] + m[4 + j] * m[7] + m[8 + j] * m[11]);
-    for (int j = 0; j < 3; j++) look[j] = -m[8 + j];
-    float l = sqrtf(look[0] * look[0] + look[1] * look[1] + look[2] * look[2]);
-    if (!(l > 0.5f && l < 2.0f)) return;   // not a rotation: not a view matrix
-    for (int j = 0; j < 3; j++) look[j] /= l;
-    // projection row 1 (m[16..19]) holds 1 / tan(fovy / 2) at [1]
-    float fy = m[17] != 0 ? 2.0f * atanf(1.0f / fabsf(m[17])) * 57.2957795f : 0;
-    plat_mutex_lock(&cam_lock);
-    CAM.ok = 1, CAM.frame = CR.frame;
-    memcpy(CAM.pos, pos, sizeof pos), memcpy(CAM.look, look, sizeof look);
-    CAM.yaw = atan2f(look[0], look[2]) * 57.2957795f;
-    CAM.pitch = asinf(look[1] < -1 ? -1 : look[1] > 1 ? 1 : look[1]) * 57.2957795f;
-    CAM.fovy = fy;
-    plat_mutex_unlock(&cam_lock);
-}
-
-// vk_exec_draw, render thread: a draw's vertex c3 binding.
-void world_probe_note_draw(uint64_t addr, uint64_t size, uint64_t frame) {
-    if (CR.on <= 0) return;   // set once at start-up (test_world_probe_init), before the first draw
-    if (frame != CR.frame) cam_publish(), CR.frame = frame;
-    if (size != CAM_SIZE || !addr) return;
-    for (int i = 0; i < CR.nc; i++) if (CR.c[i].addr == addr) { CR.c[i].n++; return; }
-    for (int i = 0; i < CR.nrej; i++) if (CR.rej[i] == addr) return;
-    // the block from the submit's snapshot, else from guest memory once vk_mem_resolve says all of it is backed (as
-    // vk_bokeh.c vk_bokeh_draw reads the same block); neither: not a candidate this time, the next draw tries again
-    const float *f = (const float *)vk_usnap_bytes(addr, CAM_SIZE);
-    VkMemSpan ms;
-    if (!f && vk_mem_resolve(addr, CAM_SIZE, &ms)) f = (const float *)(uintptr_t)addr;
-    if (!f) return;
-    const float *w = f + 6 * 4;
-    if (!(w[0] == 0 && w[1] == 0 && w[2] == -1.0f && w[3] == 0)) {   // perspective camera blocks only
-        if (CR.nrej < CAM_REJECTS) CR.rej[CR.nrej++] = addr;
-        else {
-            static int told;
-            if (!told)
-                told = 1, rt_log("world probe: over %d other 0x300 blocks in a frame; the rest are read per draw", CAM_REJECTS);
-        }
-        return;
-    }
-    CamCand *c = NULL;
-    if (CR.nc < CAM_CANDS) c = &CR.c[CR.nc++];
-    else {   // full: a block seen once so far gives way (the scene camera is drawn with many times a frame)
-        for (int i = 0; i < CR.nc; i++) if (CR.c[i].n == 1) { c = &CR.c[i]; break; }
-        static int told;
-        if (!told) {
-            told = 1;
-            rt_log("world probe: more than %d perspective camera blocks in a frame; blocks drawn once give way", CAM_CANDS);
-        }
-        if (!c) return;
-    }
-    c->addr = addr, c->n = 1;
-    memcpy(c->m, f, sizeof c->m);
-}
-
+// The camera of the last frame drawn: where it is, the way it looks, its yaw and pitch, its vertical field of view.
 static int cam_read(float pos[3], float look[3], float *yaw, float *pitch, float *fovy) {
-    plat_mutex_lock(&cam_lock);
-    int ok = CAM.ok;
-    if (ok) {
-        if (pos) memcpy(pos, CAM.pos, sizeof CAM.pos);
-        if (look) memcpy(look, CAM.look, sizeof CAM.look);
-        if (yaw) *yaw = CAM.yaw;
-        if (pitch) *pitch = CAM.pitch;
-        if (fovy) *fovy = CAM.fovy;
-    }
-    plat_mutex_unlock(&cam_lock);
-    return ok;
+    float m[24], p[3], lk[3];
+    if (!scene_camera_get(m, NULL)) return 0;
+    // world to view: v = R p + t, rows i = (R_i0, R_i1, R_i2, t_i); the camera is where v = 0
+    for (int j = 0; j < 3; j++) p[j] = -(m[0 + j] * m[3] + m[4 + j] * m[7] + m[8 + j] * m[11]);
+    for (int j = 0; j < 3; j++) lk[j] = -m[8 + j];
+    float l = sqrtf(lk[0] * lk[0] + lk[1] * lk[1] + lk[2] * lk[2]);   // a rotation's row: scene_camera.c checked it
+    for (int j = 0; j < 3; j++) lk[j] /= l;
+    if (pos) memcpy(pos, p, sizeof p);
+    if (look) memcpy(look, lk, sizeof lk);
+    if (yaw) *yaw = atan2f(lk[0], lk[2]) * 57.2957795f;
+    if (pitch) *pitch = asinf(lk[1] < -1 ? -1 : lk[1] > 1 ? 1 : lk[1]) * 57.2957795f;
+    // projection row 1 (m[16..19]) holds 1 / tan(fovy / 2) at [1]
+    if (fovy) *fovy = m[17] != 0 ? 2.0f * atanf(1.0f / fabsf(m[17])) * 57.2957795f : 0;
+    return 1;
 }
 
-static int cam_on(void) { return CR.on > 0; }
+static int cam_on(void) { return cam_wanted; }
 
 static uint64_t cam_frame(void) {
-    plat_mutex_lock(&cam_lock);
-    uint64_t f = CAM.ok ? CAM.frame : 0;
-    plat_mutex_unlock(&cam_lock);
-    return f;
+    uint64_t f = 0;
+    return scene_camera_get(NULL, &f) ? f : 0;
 }
 
 // ---------------------------------------------------------------- the party leader (runtime/dev_warp.c)
@@ -257,6 +181,7 @@ static int wait_ready(const char *what) {
     rt_log("menu: test %s: NOT moved (the field was not ready after 60 s: %s)", what,
            !test_world_loaded() ? "not in the world"
            : JP.on              ? "a jump still landing"
+           : dev_warp_held()    ? "the dev grant still running"
            : dev_warp_pending() ? "a warp still waiting"
            : !present_since     ? "no party leader"
                                 : "the camera not near the leader");
@@ -269,7 +194,7 @@ static void cam_tick(uint64_t present) {
     double now = plat_now_ns() / 1e9;
     if (!test_world_loaded()) world0 = 0;
     else if (!world0) world0 = now;
-    if (!CR.every || present % CR.every) return;
+    if (!cam_every || present % cam_every) return;
     float p[3], l[3], yaw, pitch, fy, pl[3];
     if (!cam_read(p, l, &yaw, &pitch, &fy)) return;
     char extra[96] = "";
@@ -287,8 +212,8 @@ static void cam_tick(uint64_t present) {
 // The plan line "spot <name>" goes back: a warp to the leader's spot, then the camera turned until yaw and pitch match
 // (face_step); a test sets the time itself (XCX_TIME_OF_DAY from the spot's "time").
 static void cam_enable(void) {   // start-up only (test_world_probe_init), before the first draw
-    if (!CR.on) rt_log("world probe: camera capture on (the plan reads, moves or turns the camera)");
-    CR.on = 1;
+    if (!cam_on()) rt_log("world probe: camera capture on (the plan reads, moves or turns the camera)");
+    cam_wanted = 1, scene_camera_want();
 }
 
 // A spot's name: letters, digits, '-' and '_', up to 48, and not a name Windows keeps for a device (it names the

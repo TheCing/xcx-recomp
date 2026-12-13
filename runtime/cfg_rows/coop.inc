@@ -1,6 +1,7 @@
 // Co-op (m90403's split-screen co-op, runtime/coop_*.c): the session, the link and the shared world. Read with cfg_get;
 // the launcher sets them for each of the two games. Rows: runtime/cfg_rows/README.md.
 CFG_ROW("PAD_DEVICE", "input", "auto", NULL, RESTART)   // which controller this game reads (runtime/input_device.c)
+CFG_CREDIT("PAD_DEVICE", NULL, "m90403", NULL)
 CFG_KEY("INPUT_LIVE_SCRIPT")
 // the game's own online session between two games (coop_native_session.c and the modules it starts)
 CFG_KEY("NATIVE_SESSION")

@@ -900,6 +900,11 @@ static void probe_menu_text(void) {
     CHECK(!strcmp(menu_lang(), "en"), "menu_lang zh-Hant is not English");
     for (int id = UI_MENU_FIRST; id <= UI_MENU_LAST_ID; id++)
         CHECK(ui_text_defined("zh-Hans", (UiTextId)id), "zh-Hans menu text id %d missing", id);
+    // past the menu range too: the Russian and Simplified Chinese menus carry every text English has
+    for (int id = 0; id < UI_TEXT_COUNT; id++)
+        if (ui_text_defined("en", (UiTextId)id))
+            CHECK(ui_text_defined("ru", (UiTextId)id) && ui_text_defined("zh-Hans", (UiTextId)id),
+                  "text id %d is in English but lacks ru or zh-Hans", id);
     cfg_set("XCX_MENU_LANG", "");
 }
 

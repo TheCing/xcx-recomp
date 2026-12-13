@@ -67,7 +67,7 @@ The default root is `mods` beside the executable. A bounded absolute `XCX_MOD_DI
 
 Settings schema 1 supports bool, bounded integer and enum fields, at most eight fields and eight options per enum. Values are all-or-default validated at startup. Unsafe/rejected files are not silently overwritten. Stable mod/field/option IDs preserve preferences across compatible source updates.
 
-Actions are optional declarations on the same page, at most four, with stable IDs and bounded labels. They are transient FIFO requests and never saved as toggles. `host.ui.status(text)` copies a bounded read-only line; `host.ui.enable(id, boolean)` enables your own button. A script-only action needs no provider. See the runnable example and [action contract](../provider-actions.md).
+Actions are optional declarations on the same page, at most eight, with stable IDs and bounded labels. They are transient FIFO requests and never saved as toggles. `host.ui.status(text)` copies a bounded read-only line; `host.ui.enable(id, boolean)` enables your own button. A script-only action needs no provider. See the runnable example and [action contract](../provider-actions.md).
 
 A page with only actions can declare `fields={}`. Provider-gated actions use `provider=true`, but need an explicitly trusted native association to become available. Use typed command IDs described by that provider; don't encode an address or structured message into an unrelated scalar.
 

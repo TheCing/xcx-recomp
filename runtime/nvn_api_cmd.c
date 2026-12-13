@@ -25,6 +25,7 @@
 #include "nvn_api.h"
 #include "nvn_hmap.h"
 #include "platform/platform.h"
+#include "test_hooks.h"
 
 #define CMD_MAGIC MAGIC('C', 'M', 'D', 'B')
 #define COPY_MAGIC 0x59504f43444d43ull     // "CMDCOPY": prefix of a live recording copy
@@ -700,6 +701,24 @@ static int ui_readable(uint64_t a, uint64_t n) {
     return 1;
 }
 
+// XCX_DRAW_CALLERS (test_draw.c), behind TEST_HOOKS_ON() at each draw call below: a draw the mode tallies goes to the
+// table with its return address and the two above it on the guest's frame-pointer chain, read with ui_readable's cache.
+// Mode 1 tallies instanced draws only; 2 also single and indirect draws (inst 1 and -1). ui_readable takes a 64 KiB page
+// as readable once 16 bytes of it were: a guest stack is committed whole. Kept out of line, so a draw call idle pays
+// only the branch before it.
+__attribute__((noinline, cold))
+static void draw_caller(const Cpu *c, int32_t count, int32_t inst) {
+    if (!inst || (g_test_draw_callers != 2 && (inst == 1 || inst < 0))) return;
+    uint64_t a[3] = {c->x[30], 0, 0}, fp = c->x[29];
+    for (int k = 1; k < 3 && fp && !(fp & 7) && ui_readable(fp, 16); k++) {
+        uint64_t next = *(uint64_t *)(uintptr_t)fp;
+        a[k] = *(uint64_t *)(uintptr_t)(fp + 8);
+        if (next <= fp) break;
+        fp = next;
+    }
+    test_draw_caller(a, count, inst);
+}
+
 static void ui_note_target(const tex_t *t) {
     unsigned out[2], scene[2];
     res_sizes(out, scene);
@@ -1006,6 +1025,68 @@ static void ui_fit_backdrop(const Cpu *c, uint64_t addr, float k) {
     done[slot].addr = addr, done[slot].x = f[0], done[slot].ox = f[3];
 }
 
+// The title screen shades its lower left corner with an unturned block half the canvas wide: from the canvas's left edge
+// to its center, down to its bottom edge (#357). The whole title hangs off one node that spans the center, so the block
+// narrowed with the rest and ended a quarter of the way into a 32:9 frame, a hard edge across the scene. Such a corner
+// shade (one end on a side edge, the other on the center, its top or bottom on a canvas edge) keeps the canvas's scale
+// instead: it reaches from the screen edge to the center as at 16:9. The elements drawn under the same parent that lie
+// in its outer half (the copyright line) move to that screen edge with it. The menu row's labels lie inside the shade
+// too, but one level deeper, under their own parent, and stay; ui_edge_pane picks a pane's elements by their rect alone,
+// so it would move them. Only the title's left corner has been seen; a right one is handled the same way. A shade from
+// the frame before also counts, for an element drawn before its shade.
+// More shades than UI_CORNER_MAX in a frame still keep their reach; only their elements stay narrowed. A frame with that
+// many exact corner shades is not one this was made for.
+#define UI_CORNER_MAX 4
+#define UI_CORNER_SHADE 2
+typedef struct { uint64_t node, parent; float lo, hi, ylo, yhi; int side; } ui_corner_t;
+
+// The element whose children are being drawn: the saved register in the nearest frame of the child loop (ui_node). That
+// frame lies a few frames above the bind (the fifth at most at the title), so eight are enough.
+static uint64_t ui_parent(const Cpu *c) {
+    uint64_t a = c->x[29];
+    for (int d = 0; d < 8 && a && !(a & 7) && ui_readable(a, 0x48); d++) {
+        const uint64_t *q = (const uint64_t *)(uintptr_t)a;
+        if (q[1] == UI_CHILD_LR) return q[8];
+        if (q[0] <= a) break;
+        a = q[0];
+    }
+    return 0;
+}
+
+// Returns UI_CORNER_SHADE for a corner shade, else the side (-1 or 1) of the corner shade the element belongs to, or 0.
+static int ui_corner(const Cpu *c, uint64_t node, const float *f, float lo, float hi) {
+    static _Thread_local ui_corner_t cur[UI_CORNER_MAX], last[UI_CORNER_MAX];
+    static _Thread_local int ncur, nlast;
+    static _Thread_local uint32_t frame;
+    uint32_t now = __atomic_load_n(&ui_frames, __ATOMIC_RELAXED);
+    if (now != frame) {
+        nlast = now - frame == 1 ? ncur : 0;
+        memcpy(last, cur, sizeof last);
+        ncur = 0, frame = now;
+    }
+    float y0 = f[7], y1 = f[7] + f[5], ylo = y0 < y1 ? y0 : y1, yhi = y0 < y1 ? y1 : y0;
+    if (f[1] == 0 && f[4] == 0 && (fabsf(ylo + 1) < UI_EDGE_EXACT || fabsf(yhi - 1) < UI_EDGE_EXACT)) {
+        int side = fabsf(lo + 1) < UI_EDGE_EXACT && fabsf(hi) < UI_EDGE_EXACT ? -1
+                 : fabsf(hi - 1) < UI_EDGE_EXACT && fabsf(lo) < UI_EDGE_EXACT ? 1 : 0;
+        if (side) {
+            int seen = 0;   // the same shade bound again in this frame
+            for (int i = 0; i < ncur; i++) seen |= cur[i].node == node && cur[i].lo == lo && cur[i].ylo == ylo && cur[i].yhi == yhi;
+            if (!seen && ncur < UI_CORNER_MAX) cur[ncur++] = (ui_corner_t){node, ui_parent(c), lo, hi, ylo, yhi, side};
+            return UI_CORNER_SHADE;
+        }
+    }
+    uint64_t parent = 0;
+    for (int i = 0; i < ncur + nlast; i++) {
+        const ui_corner_t *r = i < ncur ? &cur[i] : &last[i - ncur];
+        if (r->node != node) continue;
+        if (!parent && !(parent = ui_parent(c))) return 0;
+        float mid = (r->lo + r->hi) / 2;
+        int in = r->side < 0 ? lo >= r->lo - UI_EDGE_EXACT && hi <= mid : lo >= mid && hi <= r->hi + UI_EDGE_EXACT;
+        if (r->parent == parent && in && ylo >= r->ylo - UI_EDGE_EXACT && yhi <= r->yhi + UI_EDGE_EXACT) return r->side;
+    }
+    return 0;
+}
+
 static void ui_fit_done(uint64_t *at, float *x, uint64_t addr, const float *f) {
     *at = addr, x[0] = f[0], x[1] = f[3], x[2] = f[5], x[3] = f[7];
 }
@@ -1045,6 +1126,13 @@ static void ui_fit(const Cpu *c, int st, uint64_t addr, uint64_t size) {
     }
     uint64_t nd = ui_node(c);
     float shift = ui_shift(nd, lo, hi, k);
+    if (nd && shift == 0 && !ui_list_item) {
+        int corner = ui_corner(c, nd, f, lo, hi);
+        // Left out of done: the block keeps the game's own values, which the game may write again to the same address,
+        // and the shade must be found again in every frame for its elements.
+        if (corner == UI_CORNER_SHADE) return;
+        if (corner) shift = corner < 0 ? k - 1 : 1 - k;
+    }
     // An unturned element of a menu's own list (no node, so no shift) that ends on a canvas edge without reaching past the
     // centre is a pane's shade (ui_edge_pane): it and its pane move to that screen edge, or over a scrolling layer such as
     // the map the shade keeps its inner end and reaches out to the screen edge. Only a wide one counts: the map's tiles
@@ -1159,7 +1247,9 @@ NVN_API(nvnCommandBufferSetPolygonOffsetClamp) {
     *REC(cmd_of(c), OP_POLY_OFFSET, p_poly_offset) = (p_poly_offset){arg_s(c, 0), arg_s(c, 1), arg_s(c, 2)};
 }
 // void nvnCommandBufferDrawArrays(NVNcommandBuffer *cmd, NVNdrawPrimitive prim, int first, int count)
+// XCX_DRAW_CALLERS (draw_caller above): each draw call below is tallied by its call site.
 NVN_API(nvnCommandBufferDrawArrays) {
+    if (TEST_HOOKS_ON() && g_test_draw_callers) draw_caller(c, (int)arg_x(c, 3), 1);
     *REC(cmd_of(c), OP_DRAW, p_draw) = (p_draw){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3), 0, 1};
 }
 // void nvnCommandBufferDrawArraysInstanced(NVNcommandBuffer *cmd, NVNdrawPrimitive prim, int first, int count,
@@ -1167,18 +1257,21 @@ NVN_API(nvnCommandBufferDrawArrays) {
 NVN_API(nvnCommandBufferDrawArraysInstanced) {
     int inst = (int)arg_x(c, 5);
     if (inst <= 0) return;
+    if (TEST_HOOKS_ON() && g_test_draw_callers) draw_caller(c, (int)arg_x(c, 3), inst);
     *REC(cmd_of(c), OP_DRAW, p_draw) = (p_draw){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3), (int)arg_x(c, 4), inst};
 }
 // void nvnCommandBufferDrawElements(NVNcommandBuffer *cmd, NVNdrawPrimitive prim, NVNindexType type, int count,
 // NVNbufferAddress indices)
 NVN_API(nvnCommandBufferDrawElements) {
     cmd_t *o = cmd_of(c);
+    if (TEST_HOOKS_ON() && g_test_draw_callers) draw_caller(c, (int)arg_x(c, 3), 1);
     *REC(o, OP_DRAW_IDX, p_draw_idx) = (p_draw_idx){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3), 0, 0, 1, arg_x(c, 4)};
     hw_fix(o, 48);
 }
 // void nvnCommandBufferDrawElementsBaseVertex(..., NVNbufferAddress indices, int base_vertex)
 NVN_API(nvnCommandBufferDrawElementsBaseVertex) {
     cmd_t *o = cmd_of(c);
+    if (TEST_HOOKS_ON() && g_test_draw_callers) draw_caller(c, (int)arg_x(c, 3), 1);
     *REC(o, OP_DRAW_IDX, p_draw_idx) =
         (p_draw_idx){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3), (int)arg_x(c, 5), 0, 1, arg_x(c, 4)};
     hw_fix(o, 44);
@@ -1187,6 +1280,8 @@ NVN_API(nvnCommandBufferDrawElementsBaseVertex) {
 // int instances): assumed to use the 6-parameter draw macro of the base-vertex form (unverified)
 NVN_API(nvnCommandBufferDrawElementsInstanced) {
     cmd_t *o = cmd_of(c);
+    if (TEST_HOOKS_ON() && g_test_draw_callers)
+        draw_caller(c, (int)arg_x(c, 3), (int)arg_x(c, 7) > 0 ? (int)arg_x(c, 7) : 1);   // replayed as one
     *REC(o, OP_DRAW_IDX, p_draw_idx) = (p_draw_idx){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3),
                                                     (int)arg_x(c, 5), (int)arg_x(c, 6), (int)arg_x(c, 7), arg_x(c, 4)};
     hw_fix(o, 44);
@@ -1195,6 +1290,7 @@ NVN_API(nvnCommandBufferDrawElementsInstanced) {
 // NVNbufferAddress indices, NVNbufferAddress indirect): the arguments at indirect are often GPU-written, so the replay
 // draws with vkCmdDrawIndexedIndirect from the pool buffer (nxnative hle_nvn.c, SavageWindRecomp cmdbuf.c)
 NVN_API(nvnCommandBufferDrawElementsIndirect) {
+    if (TEST_HOOKS_ON() && g_test_draw_callers) draw_caller(c, 0, -1);
     *REC(cmd_of(c), OP_DRAW_IDX_IND, p_draw_idx_ind) = (p_draw_idx_ind){(int)arg_x(c, 1), (int)arg_x(c, 2), arg_x(c, 3), arg_x(c, 4)};
 }
 // void nvnCommandBufferDispatchCompute(NVNcommandBuffer *cmd, int x, int y, int z): caller = the game's return address

@@ -10,18 +10,22 @@ extern "C" {
 #include "mod_library.h"
 #include "romfs_mods.h"
 #include "bdat_merge.h"
+#include "mod_ids.h"
+#include "map_overlay.h"
 #include "ui_text.h"
 // host.h is C only: the one the page needs, as declared there
 int rt_restart_game(void);
 int rt_restart_started(void);
+void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 }
+#include "test_hooks.h"
 #include "imgui_internal.h"   // SetFocusID, NavMoveRequestCancel
 #ifdef XCX_MOD_UI_TESTING
 struct ModsWidget {ImGuiID id;ImGuiWindow *window;ImVec2 low,high;char mod[65],field[65];};
 static ModsWidget mods_widgets[128];static int mods_widget_count;
 static ImVec2 mods_row_low[MOD_UI_MAX],mods_row_high[MOD_UI_MAX];
-static ImGuiID mods_button_id[4];static ImGuiWindow *mods_button_window[4];
-static ImVec2 mods_button_low[4],mods_button_high[4];static int mods_button_count;
+static ImGuiID mods_button_id[MOD_BUTTON_MAX];static ImGuiWindow *mods_button_window[MOD_BUTTON_MAX];
+static ImVec2 mods_button_low[MOD_BUTTON_MAX],mods_button_high[MOD_BUTTON_MAX];static int mods_button_count;
 static ImVec2 mods_retry_low,mods_retry_high;static bool mods_retry_visible;
 // the library list as drawn (tests/mods_library_check.cpp): its rows' labels, its entries with parts (label, parts on
 // text, rect), the height of its scroll box and the most the box may take
@@ -35,7 +39,7 @@ static float lib_focus_line_bottom,lib_box_bottom;   // the focused row's line u
 // H the merges' heading, R the restart line, O left out, Y caveat, G grey, N a summary; M the Merge now button, W
 // merging, X the next start's heading, then its lines as above, Z none to merge, S the start-up lines' heading, A the
 // merge-automatically box, D a mod's own lines under its row, E none for it, U Revert to the start-up list, Q Restart
-// now), and the rows' Up buttons
+// now, L a row's unmet requirement), and the rows' Up buttons
 static char prio_lines[64][340],prio_tag[64];static int prio_count;static ImVec2 prio_up_low[32],prio_up_high[32];
 static ImVec2 prio_off_low[32],prio_off_high[32];static bool prio_off_shown[32];   // Turn off buttons; T lines: tags
 static ImVec2 prio_merge_low,prio_merge_high,prio_auto_low,prio_auto_high,prio_undo_low,prio_undo_high,prio_restart_low,prio_restart_high;
@@ -153,6 +157,23 @@ static bool row_title(const char *label,bool selected) {
     return pressed;
 }
 
+// An enabled game-file mod left out (romfs_mods_unmet: as the file map decided), for its requirements or for a number
+// it gives something it adds: the line to show greyed, or NULL. Asked again when the mods change (a capability
+// switched, a mod updated or turned on) and once a second.
+static const char *needs_of(const char *id) {
+    static char ids[128][65],line[128][ROMFS_MOD_WHY+120];static int n;static double next;static uint32_t gen;
+    double now=ImGui::GetTime();uint32_t g=romfs_mods_generation();
+    if(now>=next||g!=gen||n>=128){n=0;next=now+1.0;gen=g;}   // full: read again (more mods than rows shown at once)
+    for(int i=0;i<n;++i)if(!strcmp(ids[i],id))return line[i][0]?line[i]:nullptr;
+    char why[ROMFS_MOD_WHY];int unmet=romfs_mods_unmet(id,why,sizeof why);
+    snprintf(ids[n],sizeof ids[n],"%s",id);
+    if(unmet==2)snprintf(line[n],sizeof line[n],"%s",menu_text(UI_MODS_NEEDS_BAD));
+    else if(unmet==ROMFS_MOD_NUMBERED)snprintf(line[n],sizeof line[n],menu_text(UI_MODS_NUMBERED),why);
+    else if(unmet)snprintf(line[n],sizeof line[n],menu_text(UI_MODS_NEEDS),why);
+    else line[n][0]=0;
+    return line[n++][0]?line[n-1]:nullptr;
+}
+
 static void library_row(const ModLibRow &r,int i,int &index,char *picked,size_t cap,bool focus,const char *label) {
     ImGui::PushID(r.id);
     if(row_title(label,i==index)){snprintf(picked,cap,"%s",r.id);index=i;}
@@ -168,7 +189,14 @@ static void library_row(const ModLibRow &r,int i,int &index,char *picked,size_t 
     if(lib_row_count<128)snprintf(lib_rows[lib_row_count++],sizeof lib_rows[0],"%s",label);
 #endif
     UiTextId state=!r.installed?UI_MODS_STATE_AVAILABLE:r.update&&r.in_library?UI_MODS_STATE_UPDATE:r.enabled?UI_MODS_STATE_ON:UI_MODS_STATE_OFF;
-    ImGui::TextDisabled("%s",menu_text(state));keep_row_in_view(id,top,back);ImGui::Spacing();ImGui::PopID();
+    const char *needs=r.installed&&r.enabled&&!strcmp(r.kind,"romfs")?needs_of(r.id):nullptr;
+    if(needs){   // on, but left out: the reason, and an update pending under it (it may drop the requirement)
+        ImGui::PushTextWrapPos(0);ImGui::TextDisabled("%s",needs);ImGui::PopTextWrapPos();   // the column is narrow
+        if(state==UI_MODS_STATE_UPDATE)ImGui::TextDisabled("%s",menu_text(state));
+    }else{
+        ImGui::TextDisabled("%s",menu_text(state));
+    }
+    keep_row_in_view(id,top,back);ImGui::Spacing();ImGui::PopID();
 }
 
 static char requested_owner[65],requested_page[65];
@@ -190,6 +218,38 @@ static int merge_lines(bool ahead) {
         merge_line(kind,line);
     }
     return i;
+}
+
+// The numbers handed out to content mods this run (runtime/mod_ids.c): a line per mod with a mod.json, then the
+// numbers moved from the ones a mod's files use (yellow) and the names that got none (orange).
+static void id_lines() {
+    char line[320];int kind=0;
+    for(int i=0;mod_ids_status(i,line,sizeof line,&kind);++i){
+        if(!i){ImGui::Spacing();ImGui::TextDisabled("%s",menu_text(UI_MODS_IDS));PRIO_LINE('I',menu_text(UI_MODS_IDS));}
+        PRIO_LINE(kind==2?'O':kind==1?'Y':'N',line);merge_line(kind==2?1:kind==1?2:0,line);
+    }
+}
+
+// What the map overlay did this run (runtime/map_overlay.c, map_overlay_line): a line per map mod (its entries, those lost to a higher
+// mod), the lines about mods or entries left out (orange), and, once the enabled mods' map pieces differ from what the
+// map was put together from, that they apply after a restart. Shown once the overlay was built with pieces, or when a
+// map mod was turned on later. Looked at once a second (map_overlay_changed reads the pieces files' sizes and times).
+static void map_pieces() {
+    static double next;static bool stale;static int state;
+    double now=ImGui::GetTime();
+    if(now>=next){state=map_overlay_state();stale=map_overlay_changed()!=0;next=now+1.0;}
+    char line[400];
+    int out=0;
+    if(state!=1&&!stale&&!map_overlay_line(0,line,sizeof line,&out))return;
+    ImGui::Spacing();ImGui::SeparatorText(menu_text(UI_MODS_MAP_PIECES));
+    ImGui::PushTextWrapPos(0);
+    if(stale){ImGui::PushStyleColor(ImGuiCol_Text,ImVec4(1.0f,0.82f,0.1f,1));ImGui::TextUnformatted(menu_text(UI_MODS_MAP_STALE));ImGui::PopStyleColor();}
+    for(int i=0;map_overlay_line(i,line,sizeof line,&out);++i){
+        if(out)ImGui::PushStyleColor(ImGuiCol_Text,ImVec4(1.0f,0.7f,0.4f,1));   // something not used: orange, as a merge's
+        ImGui::TextUnformatted(line);
+        if(out)ImGui::PopStyleColor();
+    }
+    ImGui::PopTextWrapPos();
 }
 
 // The game-file mods that are on, highest priority first as romfs-enabled.txt lists them (runtime/romfs_mods.c,
@@ -256,7 +316,13 @@ static void mod_priority(const ModLibView &v,bool idle) {
 #ifdef XCX_MOD_UI_TESTING
             if(i<32){prio_off_low[i]=ImGui::GetItemRectMin();prio_off_high[i]=ImGui::GetItemRectMax();prio_off_shown[i]=true;}
 #endif
-            ImGui::SameLine();ImGui::Text("%d. %s",i+1,name);PRIO_LINE('P',name);
+            const char *needs=needs_of(ids[i]);
+            ImGui::SameLine();
+            if(needs){   // listed and on, but not loaded: greyed, with what it needs
+                ImGui::TextDisabled("%d. %s",i+1,name);PRIO_LINE('P',name);
+                ImGui::SameLine();ImGui::PushTextWrapPos(0);   // a file and its fix: longer than the row
+                ImGui::TextDisabled("%s",needs);ImGui::PopTextWrapPos();PRIO_LINE('L',needs);
+            }else{ImGui::Text("%d. %s",i+1,name);PRIO_LINE('P',name);}
             // the mods behind the restart line: updated, or turned on, since the game read its tables
             if(changed[i]){
                 const char *what=menu_text(changed[i]==1?UI_MODS_CHANGED_UPDATED:UI_MODS_CHANGED_ON);
@@ -307,6 +373,7 @@ static void mod_priority(const ModLibView &v,bool idle) {
     // The merges were made at start-up and the game doesn't read its tables again, so once the list would make them
     // otherwise (romfs_mods_tables_changed) the lines say so first, instead of passing for the list as it is now, and
     // offer to merge the list as it is now ahead of the restart.
+    if(!stale){ImGui::PushTextWrapPos(0);id_lines();ImGui::PopTextWrapPos();}   // the list the game started with only
     if(merges||stale){
         ImGui::PushTextWrapPos(0);
         if(!stale){
@@ -531,10 +598,36 @@ static bool library(float scale,bool focus_first) {
         ImGui::PopID();ImGui::EndTable();
     }
     mod_priority(v,idle);
+    map_pieces();
     return focused;
 }
 
+// XCX_NAV_TRACE=1 (a test hook, docs/testing.md "Debug traces"): the Mods tab's focus at the start and the end of each
+// frame, for 8 frames after arriving at the tab and after each d-pad, A, L1/R1 or arrow key press: ImGui's nav id,
+// window, layer and rectangle, the move it is making, and this page's own list focus. For focus bugs that a picture
+// can't show (the cursor jumping a row, a press that moves nothing). Reached only behind TEST_HOOKS_ON().
+static void nav_trace(const char *where,bool first) {
+    static int on=-1;
+    if(on<0)on=test_key_set("XCX_NAV_TRACE");
+    if(!on)return;
+    static int until=-1;int f=ImGui::GetFrameCount();
+    static const ImGuiKey keys[]={ImGuiKey_GamepadDpadUp,ImGuiKey_GamepadDpadDown,ImGuiKey_GamepadDpadLeft,
+        ImGuiKey_GamepadDpadRight,ImGuiKey_GamepadFaceDown,ImGuiKey_GamepadL1,ImGuiKey_GamepadR1,ImGuiKey_UpArrow,
+        ImGuiKey_DownArrow,ImGuiKey_LeftArrow,ImGuiKey_RightArrow};
+    char pressed[160]="";size_t n=0;
+    for(ImGuiKey k:keys)if(ImGui::IsKeyPressed(k,false)&&n<sizeof pressed-24)n+=(size_t)snprintf(pressed+n,sizeof pressed-n,"%s ",ImGui::GetKeyName(k));
+    if(pressed[0]||first)until=f+8;
+    if(f>until)return;
+    ImGuiContext &g=*GImGui;ImGuiWindow *w=g.NavWindow;
+    ImRect r=w?ImGui::WindowRectRelToAbs(w,w->NavRectRel[g.NavLayer]):ImRect(),in=w?w->InnerRect:ImRect();
+    rt_log("nav %s f%d keys[%s] first=%d nav=%08x win=%s layer=%d vis=%d move=%d dir=%d just=%08x init=%d rect=%.0f,%.0f-%.0f,%.0f "
+           "inner=%.0f,%.0f-%.0f,%.0f listf=%08x@%d want=%08x",where,f,pressed,first,g.NavId,w?w->Name:"-",
+           (int)g.NavLayer,g.NavCursorVisible,g.NavMoveSubmitted,(int)g.NavMoveDir,g.NavJustMovedToId,g.NavInitRequest,
+           r.Min.x,r.Min.y,r.Max.x,r.Max.y,in.Min.x,in.Min.y,in.Max.x,in.Max.y,list_focused,list_focused_frame,want_focus);
+}
+
 void mods_page(float scale,float bottom,bool focus_first) {
+    if(TEST_HOOKS_ON())nav_trace("start",focus_first);
 #ifdef XCX_MOD_UI_TESTING
     mods_widget_count=0;mods_retry_visible=false;mods_button_count=0;prio_count=0;memset(prio_off_shown,0,sizeof prio_off_shown);lib_row_count=0;lib_group_count=0;lib_wrapped=0;
 #endif
@@ -637,7 +730,7 @@ void mods_page(float scale,float bottom,bool focus_first) {
                     ImGui::BeginDisabled(mod.status!=MOD_LOADED||!button.enabled||(button.provider&&(!mod.provider_available||mod.provider_pending)));
                     if(ImGui::Button(button.label)){ModIntent a={};a.generation=snapshot.generation;a.session=snapshot.session;snprintf(a.mod,sizeof a.mod,"%s",mod.id);snprintf(a.action,sizeof a.action,"%s",button.id);rt_mods_ui_intent(&a);}
 #ifdef XCX_MOD_UI_TESTING
-                    if(mods_button_count<4){mods_button_id[mods_button_count]=GImGui->LastItemData.ID;mods_button_window[mods_button_count]=ImGui::GetCurrentWindow();mods_button_low[mods_button_count]=ImGui::GetItemRectMin();mods_button_high[mods_button_count++]=ImGui::GetItemRectMax();}
+                    if(mods_button_count<MOD_BUTTON_MAX){mods_button_id[mods_button_count]=GImGui->LastItemData.ID;mods_button_window[mods_button_count]=ImGui::GetCurrentWindow();mods_button_low[mods_button_count]=ImGui::GetItemRectMin();mods_button_high[mods_button_count++]=ImGui::GetItemRectMax();}
 #endif
                     ImGui::EndDisabled();ImGui::PopID();
                 }
@@ -659,4 +752,5 @@ void mods_page(float scale,float bottom,bool focus_first) {
         bool held=GImGui->NavId&&nav&&strstr(nav->Name,"##mods_page");
         first_frames=held?0:first_frames-1;
     }
+    if(TEST_HOOKS_ON())nav_trace("end",false);
 }

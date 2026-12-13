@@ -35,6 +35,7 @@ The folder contains nothing derived from the game: check_content runs over it be
 folder's own python runs a check-only installer pass and the window's --selftest.
 """
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -56,6 +57,8 @@ LLVM_VERSION = '23.1.4'
 LLVM_MAJOR = LLVM_VERSION.split('.')[0]
 SNIPER = '3.0.20261021.266025'
 SNIPER_URL = 'https://repo.steampowered.com/steamrt-images-sniper/snapshots'
+TCLTK_VERSION = '9.0.4'
+TCLTK_URL = f'https://downloads.sourceforge.net/project/tcl/Tcl/{TCLTK_VERSION}'
 PINS = {
     'llvm-linux': (f'https://github.com/llvm/llvm-project/releases/download/llvmorg-{LLVM_VERSION}/'
                    f'LLVM-{LLVM_VERSION}-Linux-X64.tar.xz',
@@ -67,10 +70,12 @@ PINS = {
     'python-linux': ('https://github.com/astral-sh/python-build-standalone/releases/download/20261026/'
                      'cpython-3.14.10%2B20261026-x86_64-unknown-linux-gnu-install_only.tar.gz',
                      '1b38024924eb7f4cf0cab45d7b871d1f1991354190fccd2625ac7529a43786e2'),
-    'tcl-linux-src': ('https://github.com/tcltk/tcl/archive/refs/tags/core-9-0-4.tar.gz',
-                      '8c01bac92a9a8ce271b63d3aa28f09cde2c6762d6719ca671cdc8aee25391234'),
-    'tk-linux-src': ('https://github.com/tcltk/tk/archive/refs/tags/core-9-0-4.tar.gz',
-                     'ab9bd89fcff2e1248b7a9c097035f817fa0725285028c95686fdb92db65bc148'),
+    # Tcl/Tk's own release tarballs: uploaded once, so their checksums hold. GitHub makes its tag archives on demand,
+    # and their bytes can change.
+    'tcl-linux-src': (f'{TCLTK_URL}/tcl{TCLTK_VERSION}-src.tar.gz',
+                      'd0aed49230bc02a65c1e0229e65f34590a4b037ec40d546f32573b467f7551ea'),
+    'tk-linux-src': (f'{TCLTK_URL}/tk{TCLTK_VERSION}-src.tar.gz',
+                     'd7a146d2917eb8b5cc95276dbf0e3d03c7464d2b19c1675357857c989301dbb4'),
     'ninja-linux': ('https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-linux.zip',
                     '5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6'),
     'zstd-src': ('https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz',
@@ -108,9 +113,11 @@ def run(cmd, **kw):
 
 
 def tar_extract(name, dest, members, strip=0):
-    """Extract only members (path prefixes inside the archive) of a pinned tarball with the system tar, once."""
-    stamp = dest / '.unpacked'
-    if stamp.is_file():
+    """Extract only members (path prefixes inside the archive) of a pinned tarball with the system tar, once per pin
+    and member list: the stamp names both, so a tree extracted with other members is extracted again."""
+    picked = hashlib.sha256('\n'.join([f'strip={strip}', *members]).encode()).hexdigest()
+    stamp, want = dest / '.unpacked', f'{mr.PINS[name][1]} {picked}'
+    if mr.stamp_holds(stamp, want):
         return dest
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True)
@@ -119,7 +126,7 @@ def tar_extract(name, dest, members, strip=0):
     run(['tar', '-xf', path, '-C', dest, f'--strip-components={strip}', '--wildcards', '--no-wildcards-match-slash',
          *members])
     print(f'{name}: unpacked in {time.time() - t0:.0f} s')
-    stamp.write_text('')
+    stamp.write_text(want)
     return dest
 
 
@@ -326,6 +333,12 @@ def build_sysroot(out, sysroot, files):
 
 # ---- python/ ---------------------------------------------------------------------------------------------------------
 
+def tcltk_member(name):
+    """Whether build_tk_xft extracts this member of a Tcl/Tk source tarball: all but Tcl's pkgs/ folder, the packages
+    the release bundles, which Tcl's make would also build and install."""
+    return name.split('/')[1:2] != ['pkgs']
+
+
 def build_tk_xft(out, llvm, sysroot):
     """Replace standalone Python's no-Xft Tcl/Tk with the same version using system TrueType fonts (#227)."""
     prefix = WORK / 'tcltk-xft'
@@ -336,7 +349,7 @@ def build_tk_xft(out, llvm, sysroot):
                PKG_CONFIG_PATH='')
     sources = {}
     for name in ('tcl', 'tk'):
-        src = mr.unpack(f'{name}-linux-src') / f'{name}-core-9-0-4'
+        src = mr.unpack(f'{name}-linux-src', tcltk_member) / f'{name}{TCLTK_VERSION}'
         sources[name] = src
         build = src / 'unix'
         options = [f'--prefix={prefix}', '--enable-shared', '--disable-zipfs', '--disable-rpath']

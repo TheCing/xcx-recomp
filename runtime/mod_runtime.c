@@ -2,6 +2,8 @@
 #include "mod_internal.h"
 #include "mod_provider.h"
 #include "mod_menu.h"
+#include "message_text.h"
+#include "mod_native_ui.h"
 #include "mod_text.h"
 #include "lua.h"
 #include "lauxlib.h"
@@ -19,7 +21,7 @@ typedef struct {
     size_t used, peak, attempts, denied;
     ModView view;
     int action_field;
-    char action_id[65];ModServiceEvent service_event;
+    char action_id[65],action_text[65];unsigned action_wait;ModServiceEvent service_event;
     int refs[6], failed, initialized, phase, instructions, logs;
 } ModState;
 struct ModRuntime {
@@ -81,6 +83,7 @@ static void select_fields(lua_State *L,int original,const char *const *names) {
 static int settings_register(lua_State *L);
 static int settings_get(lua_State *L);
 static int menu_register(lua_State *L);
+static int online_register_addon(lua_State *L);static int native_ui_report(lua_State *L);static int native_ui_toast(lua_State *L);static int native_ui_details_status(lua_State *L);
 static int provider_status(lua_State *L);
 static int provider_submit(lua_State *L);
 static int ui_status(lua_State *L);
@@ -95,7 +98,12 @@ static int setup(lua_State *L) {
     static const char *const strings[]={"byte","char","len","lower","reverse","sub","upper",NULL};
     static const char *const tables[]={"concat","insert","pack","remove","unpack",NULL};
     static const char *const maths[]={"abs","ceil","floor","max","min","sqrt","huge","maxinteger","mininteger","pi","tointeger","type",NULL};
+#ifdef XCX_MOD_TESTING
+    static const char *const base_meta[]={"assert","error","ipairs","next","pairs","select","tonumber","tostring","type","_VERSION","setmetatable",NULL};
+    luaopen_base(L); select_fields(L,-1,getenv("MOD_TEST_METATABLE")?base_meta:base); lua_remove(L,-2); // a test build may give a mod setmetatable, to hand the host a table with an __index
+#else
     luaopen_base(L); select_fields(L,-1,base); lua_remove(L,-2);
+#endif
     lua_pushvalue(L,-1); lua_setfield(L,-2,"_G"); lua_rawseti(L,LUA_REGISTRYINDEX,LUA_RIDX_GLOBALS);
     luaopen_string(L); select_fields(L,-1,strings); lua_remove(L,-2);
     // String method lookup must use the restricted table too.
@@ -107,6 +115,8 @@ static int setup(lua_State *L) {
     lua_newtable(L);lua_pushcfunction(L,provider_status);lua_setfield(L,-2,"status");lua_pushcfunction(L,provider_submit);lua_setfield(L,-2,"submit");lua_setfield(L,-2,"provider");
     lua_newtable(L);lua_pushcfunction(L,ui_status);lua_setfield(L,-2,"status");lua_pushcfunction(L,ui_enable);lua_setfield(L,-2,"enable");lua_setfield(L,-2,"ui");
     lua_newtable(L);lua_pushcfunction(L,menu_register);lua_setfield(L,-2,"register");lua_setfield(L,-2,"menu");
+    lua_newtable(L);lua_pushcfunction(L,native_ui_report);lua_setfield(L,-2,"report");lua_pushcfunction(L,native_ui_details_status);lua_setfield(L,-2,"details_status");lua_pushcfunction(L,native_ui_toast);lua_setfield(L,-2,"toast");lua_setfield(L,-2,"native_ui");
+    lua_newtable(L);lua_pushcfunction(L,online_register_addon);lua_setfield(L,-2,"register_addon");lua_setfield(L,-2,"online");
     lua_pushinteger(L,1); lua_setfield(L,-2,"api"); lua_pushstring(L,owner(L)->package->id); lua_setfield(L,-2,"id"); lua_setglobal(L,"host");
     return 0;
 }
@@ -137,6 +147,7 @@ static int invoke(lua_State *L) {
     ModState *m=owner(L); int slot=m->phase==5?0:m->phase==6?1:m->phase==9?3:m->phase==10?4:m->phase==11?5:2;
     lua_rawgeti(L,LUA_REGISTRYINDEX,m->refs[slot]);
     if (slot==1) { lua_newtable(L); lua_newtable(L);lua_pushcfunction(L,menu_register);lua_setfield(L,-2,"register");lua_setfield(L,-2,"menu");
+    lua_newtable(L);lua_pushcfunction(L,online_register_addon);lua_setfield(L,-2,"register_addon");lua_setfield(L,-2,"online");
     lua_pushinteger(L,1); lua_setfield(L,-2,"api"); lua_pushliteral(L,"startup"); lua_setfield(L,-2,"phase"); }
     if(slot==3) {
         ModField *f=&m->view.fields[m->action_field];lua_newtable(L);
@@ -144,7 +155,9 @@ static int invoke(lua_State *L) {
         if(f->type==MOD_BOOL)lua_pushboolean(L,f->value);else if(f->type==MOD_ENUM)lua_pushstring(L,f->options[f->value].id);else lua_pushinteger(L,f->value);
         lua_setfield(L,-2,"value");
     }
-    if(slot==4){lua_newtable(L);lua_pushstring(L,m->action_id);lua_setfield(L,-2,"action");}
+    if(slot==4){lua_newtable(L);lua_pushstring(L,m->action_id);lua_setfield(L,-2,"action");
+        if(m->action_wait){lua_pushinteger(L,m->action_wait);lua_setfield(L,-2,"wait");}
+        if(m->action_text[0]){lua_pushstring(L,m->action_text);lua_setfield(L,-2,"text");}} // a card action: the number of the wait it answers
     if(slot==5){ModServiceEvent *e=&m->service_event;lua_newtable(L);char handle[64];opaque(handle,sizeof handle,e->terminal?e->result.generation:e->status.generation,e->terminal?e->result.owner:e->status.owner,0);lua_pushstring(L,handle);lua_setfield(L,-2,"handle");lua_pushstring(L,e->terminal?"result":"status");lua_setfield(L,-2,"kind");
         if(e->terminal){char request[64];opaque(request,sizeof request,e->result.generation,e->result.owner,e->result.request);lua_pushstring(L,request);lua_setfield(L,-2,"request");lua_pushstring(L,e->result.result==XMP_OK?"ok":e->result.result==XMP_INVALID?"rejected":"failed");lua_setfield(L,-2,"result");lua_pushstring(L,e->result.message);lua_setfield(L,-2,"message");}
         else{lua_pushstring(L,e->status.text);lua_setfield(L,-2,"message");}
@@ -245,7 +258,7 @@ static int action_intent(ModRuntime *rt,const ModIntent *intent) {
         if(unavailable(rt,m)){m->phase=10;fail(m,"dependency unavailable");return 0;}
         for(int j=0;j<m->view.button_count;++j){ModButton *b=&m->view.buttons[j];if(strcmp(b->id,intent->action)||!b->enabled||m->refs[4]==LUA_NOREF)continue;
             sync_view(m);if(b->provider&&(!m->view.provider_available||m->view.provider_pending))return 0;
-            strcpy(m->action_id,b->id);rt->aggregate-=100;call(m,invoke,0,0,10);sync_view(m);mod_ui_publish(&m->view);return 1;
+            strcpy(m->action_id,b->id);m->action_wait=intent->wait;snprintf(m->action_text,sizeof m->action_text,"%s",intent->text);rt->aggregate-=100;call(m,invoke,0,0,10);sync_view(m);mod_ui_publish(&m->view);return 1;
         }
     }return 0;
 }
@@ -269,7 +282,7 @@ int mod_runtime_actions(ModRuntime *rt,ModCancelled cancelled) {
 }
 void mod_runtime_stop(ModRuntime *rt) {
     if (!rt) return;
-    rt->stopping=1;mod_menu_support(0);mod_menu_invalidate();
+    rt->stopping=1;mod_menu_support(0);mod_menu_invalidate();mod_native_ui_support(0);mod_native_ui_invalidate();
     if(!mod_providers_stop(rt->providers)){rt->log("providers: fatal cleanup failure; Lua states not closed");abort();}
     mod_providers_free(rt->providers);rt->providers=NULL;
     for (int n=rt->count-1;n>=0;--n) {
@@ -399,4 +412,128 @@ static int menu_register(lua_State *L){
  for(int i=0;i<3;++i){lua_getfield(L,1,keys[i]);luaL_checktype(L,-1,LUA_TSTRING);const char *v=lua_tolstring(L,-1,&n);if(!n||n>=caps[i]||memchr(v,0,n))return luaL_error(L,"invalid menu string");for(size_t j=0;j<n;++j)if(i==2?!((v[j]>='a'&&v[j]<='z')||(v[j]>='A'&&v[j]<='Z')||(v[j]>='0'&&v[j]<='9')||v[j]==' '||v[j]=='-'||v[j]=='_'||v[j]=='.'||v[j]=='('||v[j]==')'):!((v[j]>='a'&&v[j]<='z')||(j&&((v[j]>='0'&&v[j]<='9')||v[j]=='.'||v[j]=='_'||v[j]=='-'))))return luaL_error(L,"invalid menu label or ID");memcpy(dest[i],v,n);lua_pop(L,1);}
  if(!m->view.page_id[0]||strcmp(e.page,m->view.page_id)){lua_pushnil(L);lua_pushliteral(L,"unavailable");return 2;}
  const char *error=mod_menu_register(&e);if(error){lua_pushnil(L);lua_pushstring(L,error);return 2;}lua_pushboolean(L,1);return 1;
+}
+
+// A field of the report's table: read raw (no __index runs, whatever the table is) and copied, since a pointer from lua_tostring is not
+// valid once the value is off the stack. The table is on top of the stack. absent: 0; present: 1 with out holding the string; any other
+// type, or more than max bytes, is a Lua error (the caller then checks the content).
+static int details_text(lua_State *L,const char *key,size_t max,char *out){
+ lua_pushstring(L,key);lua_rawget(L,-2);
+ if(lua_isnil(L,-1)){lua_pop(L,1);return 0;}
+ if(lua_type(L,-1)!=LUA_TSTRING)return luaL_error(L,"native_ui %s must be a string",key);
+ size_t n;const char *v=lua_tolstring(L,-1,&n);
+ if(n>max)return luaL_error(L,"native_ui %s is longer than %d characters",key,(int)max);
+ memcpy(out,v,n);out[n]=0;lua_pop(L,1);return 1;
+}
+static void details_short_text(lua_State *L,const char *key,size_t max,char *out,const char **field){
+ if(!details_text(L,key,max,out))return;
+ if(!message_text_short_valid(out,max))luaL_error(L,"native_ui %s must be 1 to %d printable ASCII characters",key,(int)max);
+ *field=out;
+}
+// host.native_ui.report("ok" | "failed" [, text-or-details [, wait]]): the registered owner's answer to the native option it was asked to run (host
+// or join), shown by the game's own windows. The action's event carries `wait`, the number of the wait it answers; pass it back so a
+// late answer of an earlier attempt cannot settle a later one. Without it the report returns false. Only a wait that is open takes an answer, and takes one.
+// A failure may carry the text of the message window (1 to 75 printable ASCII characters, a newline is allowed); without one the game's own
+// failure text is shown. An "ok" may carry a table, for an add-on registered with details: {passcode=?, mode="created"|"joined"|"in_squad", field=?,
+// label=?, status=?} (online_addon_report_details in runtime/host.h has the limits). Returns true when accepted. Another mod, or no registration, gets false.
+static int native_ui_report(lua_State *L){
+ ModState *m=owner(L);const char *v=luaL_checkstring(L,1);
+ unsigned status=!strcmp(v,"ok")?MOD_NATIVE_OK:!strcmp(v,"failed")?MOD_NATIVE_FAILED:0;
+ if(!status)return luaL_error(L,"native_ui report must be \"ok\" or \"failed\"");
+ unsigned wait=0;
+ if(!lua_isnoneornil(L,3)){
+  if(!lua_isinteger(L,3)||lua_tointeger(L,3)<=0||lua_tointeger(L,3)>0xffffffffLL)return luaL_error(L,"native_ui report wait must be the wait number of the action's event");
+  wait=(unsigned)lua_tointeger(L,3);
+ }
+ if(status==MOD_NATIVE_OK&&lua_type(L,2)==LUA_TTABLE){
+  OnlineAddonDetails d={.mode=ONLINE_ADDON_MODE_DEFAULT};
+  char passcode[ONLINE_ADDON_PASSCODE_MAX+1],field[ONLINE_ADDON_FIELD_MAX+1],label[ONLINE_ADDON_LABEL_MAX+1],status[ONLINE_ADDON_STATUS_MAX+1];
+  lua_pushvalue(L,2);
+  if(details_text(L,"passcode",ONLINE_ADDON_PASSCODE_MAX,passcode)){
+   if(!mod_native_ui_passcode_valid(passcode))return luaL_error(L,"native_ui passcode must be 1 to %d letters, digits or hyphens",ONLINE_ADDON_PASSCODE_MAX);
+   d.passcode=passcode;
+  }
+  lua_pushliteral(L,"mode");lua_rawget(L,-2);
+  if(!lua_isnil(L,-1)){
+   const char *mode=lua_type(L,-1)==LUA_TSTRING?lua_tostring(L,-1):NULL;
+   if(mode&&!strcmp(mode,"created"))d.mode=ONLINE_ADDON_MODE_CREATED;else if(mode&&!strcmp(mode,"joined"))d.mode=ONLINE_ADDON_MODE_JOINED;
+   else if(mode&&!strcmp(mode,"in_squad"))d.mode=ONLINE_ADDON_MODE_IN_SQUAD;else return luaL_error(L,"native_ui mode must be \"created\", \"joined\" or \"in_squad\"");
+  }
+  lua_pop(L,1);
+  details_short_text(L,"field",ONLINE_ADDON_FIELD_MAX,field,&d.field);details_short_text(L,"label",ONLINE_ADDON_LABEL_MAX,label,&d.label);details_short_text(L,"status",ONLINE_ADDON_STATUS_MAX,status,&d.status);
+  lua_pushboolean(L,mod_native_ui_report_details(m->package->id,wait,&d));return 1;
+ }
+ const char *text=NULL;
+ if(!lua_isnoneornil(L,2)){
+  if(lua_type(L,2)!=LUA_TSTRING)return luaL_error(L,"native_ui report text must be a string");
+  text=lua_tostring(L,2);
+  if(status!=MOD_NATIVE_FAILED)return luaL_error(L,"native_ui report text goes only with \"failed\"");
+  if(!mod_native_ui_text_valid(text))return luaL_error(L,"native_ui report text must be 1 to %d printable ASCII characters (a newline is allowed)",MOD_NATIVE_TEXT_MAX);
+ }
+ lua_pushboolean(L,mod_native_ui_report_message(m->package->id,wait,status,text));return 1;
+}
+
+// host.native_ui.details_status(text): changes the text where the details screen's countdown is (1 to 8 printable ASCII characters, for example "2 / 4")
+// while it is open. Returns true when accepted, false while no details screen is open, for another mod or for an add-on registered without details.
+static int native_ui_details_status(lua_State *L){
+ ModState *m=owner(L);
+ if(lua_type(L,1)!=LUA_TSTRING)return luaL_error(L,"native_ui details_status text must be a string");
+ const char *text=lua_tostring(L,1);
+ if(!message_text_short_valid(text,ONLINE_ADDON_STATUS_MAX))return luaL_error(L,"native_ui details_status text must be 1 to %d printable ASCII characters",ONLINE_ADDON_STATUS_MAX);
+ lua_pushboolean(L,mod_native_ui_details_status(m->package->id,text));return 1;
+}
+
+// host.native_ui.toast(text): the game's own toast (the red offline-refusal one) with the
+// registered owner's words, while the native squad screen is open. 1 to 46 printable ASCII characters on one line; the
+// game's text markup passes through ("[ST:col p1=red ]" makes it red). Returns true when accepted, false for another mod or no
+// registration; a toast already on screen finishes first.
+static int native_ui_toast(lua_State *L){
+ ModState *m=owner(L);
+ if(lua_type(L,1)!=LUA_TSTRING)return luaL_error(L,"native_ui toast text must be a string");
+ const char *text=lua_tostring(L,1);
+ if(!mod_native_ui_toast_valid(text))return luaL_error(L,"native_ui toast text must be 1 to %d printable ASCII characters on one line",MOD_NATIVE_TOAST_MAX);
+ lua_pushboolean(L,mod_native_ui_toast(m->package->id,text));return 1;
+}
+
+// host.online.register_addon{version=1, create=?, join=?, friends=?, leave=?, details=?}. Startup only. Each handler value names a button id of this
+// mod's own page; details={start=?} gives the add-on the game's details screen, and its start names the button of the screen's Start button. The host fills one OnlineAddon (runtime/host.h) whose handlers hand the card to that button's action as a native
+// intent, as a Mods overlay press would, and passes it to online_addon_register. create, join or friends is needed; leave is the
+// handler for the player leaving the add-on's squad (the details screen's Leave button runs it too). Returns true, or nil plus "unsupported" (wrong build), "unavailable" (not at
+// startup), "full" (another mod holds the registration, or this one already registered an add-on) or "refused" (the Online
+// routing took no add-on: a late call, or one already registered). Only copied strings enter the registry.
+static int online_register_addon(lua_State *L){
+ ModState *m=owner(L);if(m->phase!=5){lua_pushnil(L);lua_pushliteral(L,"unavailable");return 2;}
+ luaL_checktype(L,1,LUA_TTABLE);
+ lua_getfield(L,1,"version");lua_Integer version=lua_isinteger(L,-1)?lua_tointeger(L,-1):0;lua_pop(L,1);
+ if(version!=1){lua_pushnil(L);lua_pushliteral(L,"unsupported");return 2;}
+ ModNativeUi r={0};snprintf(r.owner,sizeof r.owner,"%s",m->package->id);
+ static const char *const keys[]={"friends","create","join","leave"};
+ static const unsigned slot[]={MOD_NATIVE_PLAY_WITH_FRIENDS,MOD_NATIVE_CREATE_PRIVATE,MOD_NATIVE_PLAY_PRIVATE,MOD_NATIVE_LEAVE};
+ for(int i=0;i<4;++i){
+  lua_getfield(L,1,keys[i]);
+  if(!lua_isnil(L,-1)){
+   size_t n;const char *v=lua_type(L,-1)==LUA_TSTRING?lua_tolstring(L,-1,&n):NULL;
+   if(!v||!n||n>=sizeof r.action[0]||memchr(v,0,n))return luaL_error(L,"invalid online add-on action");
+   memcpy(r.action[slot[i]],v,n);
+  }
+  lua_pop(L,1);
+ }
+ lua_getfield(L,1,"details");
+ if(!lua_isnil(L,-1)){
+  if(!lua_istable(L,-1))return luaL_error(L,"details must be a table");
+  lua_getfield(L,-1,"start");
+  if(!lua_isnil(L,-1)){
+   size_t n;const char *v=lua_type(L,-1)==LUA_TSTRING?lua_tolstring(L,-1,&n):NULL;
+   if(!v||!n||n>=sizeof r.action[0]||memchr(v,0,n))return luaL_error(L,"invalid online add-on action");
+   memcpy(r.action[MOD_NATIVE_DETAILS_START],v,n);
+  }
+  lua_pop(L,1);
+ }
+ int details=!lua_isnil(L,-1);lua_pop(L,1);
+ if(!r.action[MOD_NATIVE_PLAY_WITH_FRIENDS][0]&&!r.action[MOD_NATIVE_CREATE_PRIVATE][0]&&!r.action[MOD_NATIVE_PLAY_PRIVATE][0])return luaL_error(L,"online add-on names no handler");
+ r.features=MOD_NATIVE_ADDON|(details?MOD_NATIVE_DETAILS:0);
+ const char *error=mod_native_ui_register_addon(&r);
+ char line[128];snprintf(line,sizeof line,"mods: %s online add-on %s",m->package->id,error?error:"accepted");m->runtime->log(line);
+ if(error){lua_pushnil(L);lua_pushstring(L,error);return 2;}
+ lua_pushboolean(L,1);return 1;
 }

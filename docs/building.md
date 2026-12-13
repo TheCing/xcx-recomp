@@ -169,8 +169,9 @@ One build at a time per work folder; a second one waits.
   the dev build; its `exe_sha256` no longer matches either).
 
 `--force-lift` lifts every chunk even when nothing looks changed, `--cpu x86-64-v2` builds for CPUs without AVX2 (the
-installer picks it by itself), and `--no-pgo` builds without the execution profile. For a cold build, delete
-`generated\upd` and `build\upd` (checkout) or the work folder (`--game`). On Linux the same commands, with
+installer picks it by itself), and `--no-pgo` builds without the execution profile. `--avatar-hair-hook` lifts with the
+character creator's hooks ([character-creator.md](character-creator.md)), which release builds leave out. For a cold
+build, delete `generated\upd` and `build\upd` (checkout) or the work folder (`--game`). On Linux the same commands, with
 `.venv/bin/python` and POSIX paths, build `xcx` with the system's clang, lld and Ninja, or with `--setup` the Linux
 release's toolchain and sysroot.
 
@@ -294,6 +295,12 @@ change passes these, all run with `.venv`:
 Runtime probes, each a mode of `xcx.exe` (the list is at the top of `runtime/main.c`): `--probe-kernel`,
 `--probe-vkexec`, `--probe-nvn-tex` and `--probe-shader` cover most runtime changes. `--probe-cheats` checks the cheat
 format and interpreter ([cheats.md](cheats.md)).
+
+`tools\mitigated_run.py <cfg|shadow-stack> <program> [arguments]` runs a program with Control Flow Guard or hardware
+stack protection (CET shadow stacks) forced on for that process alone, the way Windows Security's Exploit protection
+can force them on a player's `xcx.exe`, without changing a setting of the PC. After a change to how guest threads end, run
+`xcx.exe --probe-kernel` under both: its ExitThread test fails there when a thread leaves through the C runtime's
+`longjmp`.
 
 Shaders: `.venv-py314\Scripts\python tools\shader_census.py --version <ver> --translate` extracts every Maxwell shader
 to `build\<ver>\shaders\` and runs it through the translator and `spirv-val`; failure groups go to `failures.txt`.

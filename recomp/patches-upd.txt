@@ -65,6 +65,21 @@ site xcx60 main eb408 1e204100 @page:x9 bd404d20 1e200900
 # counts as reached (the frame is still capped at the wait, so the clock never moves back). Replaces `orr w8, w9, #0x10`
 # (w8 already holds the flags without 0x10, s1 the wait's target); x10, s2 and s3 are free until the function returns.
 site xcx60 main 2dccec 321c0128 bd402a63 1e2e1002 1e222822 7e22e463 1e26006a 121c014a 2a0a0108
+# Cutscene lines that hold the clock: a line waiting for the player (a talk line in a cutscene) holds the clock at its
+# hold frame, its start + its life - 1 (main+0x2e5f64, +0x24 of the clock, flag 0x8; the line's +0x150 and flag 0x2),
+# and counts its life (+0x14c) down by the clock's delta each update (main+0x2e541c). Its "life end" state
+# (main+0x2e5c6c) waits until the life is 1.0 or less, then the line ends and lets the clock go. On whole steps the
+# deltas add up exactly, so the life is exactly 1.0 when the clock reaches the hold frame. With steps that are not
+# exact in binary (cutscene_30 0 or mixed above 30 fps) the life and the clock round apart: the clock is capped
+# exactly at the hold frame and its delta drops to 0, while the life stops a hair above 1.0 (1.000002 at 1/59.9 s),
+# so the line waits for a clock that waits for the line, and the talk never moves on. Here a line that holds the clock
+# (flag 0x2) and whose hold frame the clock has reached compares min(life, 1.0) instead; elsewhere, and on whole steps
+# with whole-frame lives (where the life there is already 1.0 or less), the compare is the original's. A line that is
+# restarted while holding keeps flag 0x2 when its new start sets no hold, so it may end at this check once the clock
+# passes its old hold frame: only the linger after its text and voice are done. The clock is read before the flag test,
+# as every line start reads it unchecked. Replaces `fcmp s0, s1` (s0 the life, s1 1.0, x0 the line); x10, x11, s2 and
+# s3 are free until the function returns.
+site xcx60 main 2e5c74 1e212000 b940080a f0011f6b f946a56b bd401562 bd415003 7e23e442 1e26004b 1301054a 0a0b014a 1e270142 1e217803 2ea21c60 1e212000
 
 # The Soul Challenge ring (the timing prompt in battle): its update (around main+0x5c626c) takes a fixed amount per
 # frame, +0x120 of the prompt, off the time left at +0x11c, so above 30 fps the ring shrank fast. The amount is
@@ -112,6 +127,27 @@ site xcx60 main 23effc 1e212800 1e213800
 site xcx60 main 927e4c 1e201821 @page:x9 bd404121 1e220003 1e230821
 site xcx60 main 927e50 1e201840 1e210840
 
+# The model viewer camera (issue #376: turning the character in the character creator ran fast above 30 fps, twice the
+# console's speed at 60 and four times at 120). The camera that orbits a model in the creator and in the other menus
+# that show one (about 30 callers share it) keeps targets at +0x5c (turn), +0x68 (up/down offset) and +0x6c (distance)
+# of the object at [camera+0x90]. The stick handlers add a share of a frame's worth to them each frame: main+0x68f120
+# turns by curve(stick) * 0.122 rad (7 degrees), main+0x68f1e4 (View Model's Move) moves by curve * 0.08 and
+# main+0x68f060 (View Model's Zoom) zooms by curve * -0.3. The camera's per-frame update (main+0x68f8c4) then moves its
+# current values a fixed share of the way to the targets (0.4, or 0.1 for the camera position and the look-at height).
+# Both count 30 fps frames, so each step and share is multiplied by the patch page's +0x4c (30 / frame rate). (Its glide
+# to a new preset, a tab change, already takes the frame time: main+0x68f90c with the menu value tweens below.) A scaled
+# share is close to the console's but not exact: the 0.4 share closes 40% of the gap per 1/30 s at 30 fps and 34% at 120
+# fps (0.1 four times); the 0.1 share 10% and 9.6%.
+# Registers: s2 is dead after main+0x68f1b0 and main+0x68f0f0, s4 and x10 are unused in main+0x68f1e4, x9 is unused in
+# main+0x68f120 and main+0x68f060, and in the update's follow branch (main+0x68fdec..+0x68ffb8) x9 and s19 are unused;
+# w8 is read only by the fmov after each constant.
+site xcx60 main 68f1c0 1e210800 @page:x9 bd404d22 1e210800 1e220800
+site xcx60 main 68f280 1e270122 @page:x10 bd404d44 1e270122 1e240842
+site xcx60 main 68f100 1e210803 @page:x9 bd404d22 1e210803 1e220863
+site xcx60 main 68fefc 1e270112 @page:x9 bd404d33 1e270112 1e330a52
+site xcx60 main 68ff58 1e270111 @page:x9 bd404d33 1e270111 1e330a31
+site xcx60 main 68ff98 1e270104 @page:x9 bd404d33 1e270104 1e330884
+
 # The sky's cloud turn and fade (issue #89): main+0xa16eec sets the render scene's step in 30 fps frames each frame
 # (+0x894 of the scene, 1.0, or 0.5 in the Switch 2 Edition's 60 fps mode). The sky update advances its cloud layers'
 # turn at +0x1c and +0x20 by speed * 1/30 s * step (main+0xa1116c and main+0xa11180) and its fade at +0x4c by
@@ -134,6 +170,18 @@ site xcx60 main a1126c bd489500 bd489500 @page:x8 bd404d02 1e220800
 # so the bar fills at its rate at any frame rate. Branchless (fabd, fcmge, bit): no flags are written. s0 is the stored
 # value, s1 the rank's EXP, w8 the new EXP; s2..s4 are free until the call at main+0x8a2dc4.
 site xcx60 main 8a2dbc 1e211800 1e211800 bd48b6a2 1e210843 1e220104 7ea4d463 1e2c1004 7e23e483 2ea31c40
+
+# Map screen panning (the map moved faster the higher the frame rate: twice the console's speed at 60 fps, four times
+# at 120). Each frame the map view's stick update (main+0x556d40, reached through main+0x556b68 from every map view
+# that pans with the left stick) turns the stick into a speed in map pixels per frame (a base plus a share of the
+# stick past the dead zone), times an acceleration ramp at +0x23c that grows by 1 / (ramp frames) each frame up to 1.0,
+# and adds stick * speed * the zoom level's scale to the view's position before it becomes the view's new target.
+# Both are counts of 30 fps frames, so the ramp's growth (main+0x556dcc) and the speed (main+0x556dec) each take the
+# patch page's +0x4c (30 / frame rate): the map pans as far per second as on the console, and the ramp takes as long.
+# The ramp itself stays a 0..1 value. x10 is not read again in the function and s5 is next written at +0x556e24; at the
+# first site s2 is the ramp's step being scaled, at the second s2 is free until +0x556e08.
+site xcx60 main 556dcc 1e221882 @page:x10 1e221882 bd404d45 1e250842
+site xcx60 main 556dec 1e230821 @page:x10 bd404d42 1e230821 1e220821
 
 # The mod's getter that returns false on Switch (1.0.1 +0x13eb280): true. Off: in 2.0.0 it crashes the title screen's
 # rendering (main+0x9530b0 reads through a bad pointer).
@@ -264,6 +312,25 @@ site xcx60 main 2ea58 1e204100 @page:x9 bd404d20 1e201900
 # about 4 times as fast at 120 fps and left it early. The 1.0 is the patch page's +0x4c (30 / frame rate); the skipped
 # frames are already 30 fps frames. x9 is not used in the function.
 site xcx60 main 2cbba8 1e2e1001 @page:x9 bd404d21
+# Talk text (#380: text boxes filled faster, and gestures ended earlier, the higher the frame rate). A window's text
+# reveals its characters as its time grows (main+0x919b28: shown = rate * time, the rate being the Text Speed option in
+# characters per second). The time gains two steps each frame: the menus' frame step (main+0x922870, real time since
+# #63) and the window's own update (main+0x7201cc for the talk window, main+0x728414 for the message window), which
+# hands the text a block from the window (+0x68) whose step at +0x70 is 0.1, set once when the window is made
+# (main+0x720110, main+0x728368). That 0.1 a frame is a fixed share of a 30 fps frame, so per second the time gained
+# 1 + 0.1 * frame rate: 4 at the console's 30 fps, 7 at 60 and 13 at 120, and the text ran ahead with the frame rate.
+# Before each hand-off the step becomes 0.1 * 30 / frame rate (the patch page's +0x4c), so the time gains 4 a second
+# at every frame rate, the console's pace. x9, x10, s0 and s1 are free: the tail call that follows reads only x0 and
+# x1, and the text update loads s0 before it reads it.
+site xcx60 main 72020c 9101a261 @page:x9 bd404d20 529999aa 72a7b98a 1e270141 1e210800 bd007260 9101a261
+site xcx60 main 728434 9101a261 @page:x9 bd404d20 529999aa 72a7b98a 1e270141 1e210800 bd007260 9101a261
+# Talk gestures (#380: an NPC's hand gesture dropped sooner the higher the frame rate). A field talk starts the
+# speaker's talk motion (main+0x2ad720) with a hold of a random number of 30 fps frames (+0x2c of the action), and the
+# action's update (main+0x2acb88) takes 1.0 off it each update, ending the motion (the talk end command) when it runs
+# out; the other hold kind, a timer in seconds at +0x28, already takes the frame's time. Each update takes the patch
+# page's +0x4c (30 / frame rate) instead, so the hold lasts as long as on the console at every frame rate. x9 is free:
+# it is not read again in this function.
+site xcx60 main 2acce0 1e3e1001 @page:x9 bd404d21 1e214021
 # The event scripts' frame wait (#106): the script builtin frame(n) (main+0x3f4a40) keeps n 30 fps frames as n * 4096
 # in its slot and takes 4096 off per update (main+0x3f4a8c), resuming the script when the count runs out. Scripts time
 # overlays and steps of a scene with it (openChapterTitle, frame(n), closeChapterTitle), so above 30 fps the Chapter
@@ -534,3 +601,66 @@ site ddlight main 982b6c bd48e820 bd48e820 @page:x9 bd495121 1e210800 bd495521 1
 #   rewritten in memory. x10 is loaded again before it is read.
 set ddkeys XCX_DD_KEYS_PATCH 0
 site ddkeys main 988c80 a9402c09 a9402c09 @page:x10 f904b549
+
+
+# Simulated online (runtime/sim_online.c; switched at start by the Game tab's Online mode row, default Off):
+# the game's online manager answers from host stand-ins, so Connect to Server and the squad screens work with no
+# server. The online page (main+0x7162dc, every frame) starts its state machine only when main+0xc8860 (the online
+# manager is up) says yes, and otherwise parks in state 0x1b.
+set sim_online XCX_SIM_ONLINE 1
+# main+0xc8860 answers (manager != 0) & main+0x4e3fa0(manager). The site is that call (bl main+0x4e3fa0), so the null
+# check stays the game's and its entry stays clear for a checked entry hook there (jmars125/xcx-recomp#420 hooks this
+# function): the manager, when there is one, says it is up.
+site sim_online main c8880 94106dc8 52800020   # online available: mov w0, #1
+# Tried and taken out: holding Nintendo's client library's
+# connection state at "connected" crashes inside it (main+0xba8e10); answering yes at the game's own manager queries
+# main+0x4dd310 (connected) and main+0x4dd3b8 (logged in) crashes at main+0x165b20, a feature that then uses the
+# session object login would have made (+0x38, null). A yes needs the objects behind it.
+# The online manager's "logged in" (main+0x4e3ae4: network, client library connected, a game session ready); the
+# Connect to Server sequence (main+0x78b180) and the online HUD's init ask it.
+# Second instruction as above (str x19, [sp, #0x10]); sim_logged_in pops the frame.
+site sim_online main 4e3ae8 f9000bf3 @page:x16 f9420210 d61f0200   # -> sim_online.c sim_logged_in
+# Quick Assignment (the online HUD's squad screen, main+0x716370): state 7 sends main+0x4de270 (a matchmaking request
+# through Nintendo's library) and keeps the result; state 8 then only asks main+0x4dd310 "connected?" and on yes goes
+# to state 1 (in a squad). Here the request hands back nothing and that one call says yes.
+site sim_online main 4de270 d103c3ff @page:x16 f9420e10 d61f0200   # -> sim_online.c sim_quick_assignment
+# The online state's "connected" and "connected, same user": yes once the player has joined a squad.
+site sim_online main 4dd310 f9400c00 @page:x16 f9420610 d61f0200   # -> sim_online.c sim_connected
+site sim_online main 4dd3b8 a9be7bfd @page:x16 f9420a10 d61f0200   # -> sim_online.c sim_user_ok
+# Accept and Recruit at the Network Console (main+0x4dee54, reached from main+0x15caa0 with the online state's +0x78):
+# after "connected?" (yes above) it hands the online state's room object (+0xcf0) to main+0x45cab0, which builds a
+# recruiting request from the server's matchmaking data (main+0x4df2a0: +0x50, +0xee0), and offline there is none (null
+# read, crash, and -19). Nobody can be recruited offline: it takes the function's own "not connected"
+# path (Accept with This Party is unaffected).
+site sim_online main 4dee90 f9467ad7 1400000e   # b main+0x4deec8
+# Sessions (sim_online.c): open a named session -> a stand-in; its ready check says no; its update does nothing.
+site sim_online main 4ef090 a9bc7bfd @page:x16 f9421210 d61f0200   # -> sim_online.c sim_open_session
+site sim_online main 4f69d4 b9414008 @page:x16 f9421610 d61f0200   # -> sim_online.c sim_session_ready
+site sim_online main 4f7210 a9be7bfd @page:x16 f9421a10 d61f0200   # -> sim_online.c sim_session_update
+# The squad session's seconds left (drives the "squad will be disbanded" notices).
+site sim_online main 4dd3f8 f9400c00 @page:x16 f9421e10 d61f0200   # -> sim_online.c sim_squad_seconds_left
+# Play with Friends, Create Private Squad and Play in Private Squad send their requests through Nintendo's library
+# (Create Private Squad's reaches a session object that offline play lacks). Until simulated online fills those
+# squads, the host functions give the game's offline answers: Play with Friends' request times out, the private squad
+# requests fail, and the squad has no passcode.
+site sim_online main 4dfc7c d10183ff @page:x16 f9422a10 d61f0200   # -> sim_online.c sim_join_friend
+site sim_online main 4deba0 d10603ff @page:x16 f9422e10 d61f0200   # -> sim_online.c sim_join_session
+site sim_online main 4de770 d10583ff @page:x16 f9423210 d61f0200   # -> sim_online.c sim_create_private
+site sim_online main 4dd368 a9be7bfd @page:x16 f9423610 d61f0200   # -> sim_online.c sim_squad_passcode
+site sim_online main 4de9b0 d10543ff @page:x16 f9423a10 d61f0200   # -> sim_online.c sim_join_passcode
+
+# Squad tasks (runtime/squad_local.c): the squad task manager's "task live" check (main+0x17c740: a
+# task is set at M+0x1c and the online layer holds a squad session) answers yes whenever a task is set, so a task
+# started locally drives the field panel and the counting with no session. After the task check (ldrh, cbz), the
+# prologue's first word becomes mov w0, #1; ret.
+set squad_local XCX_SQUAD_TASKS_PATCH 0   # off until a squad is joined; squad_local.c switches it
+site squad_local main 17c748 a9bd7bfd 52800020 d65f03c0
+# The Squad Tasks tab's time left (main+0x17d810) gives up when there is no online session (its clock is the server's);
+# send that case down its own "now = 0" path instead, where squad_local.c keeps M's times relative to now.
+site squad_local main 17d8b0 36000388 36000468   # tbz w8, #0, 17d920 (give up) -> tbz w8, #0, 17d93c (now = 0)
+# Counting with no session: the enemy-defeated and item-collected handlers (main+0x17dad0, main+0x17dd90) and the slot
+# counter they call (main+0x17c550: count down, tickets, add to the session's own count) each stop when there is no
+# valid online session. Past those checks none of them uses the session pointer.
+site squad_local main 17db70 36000188 1400000c   # enemy: tbz w8, #0, 17dba0 -> b 17dba0 (always count)
+site squad_local main 17de2c b4001e76 52800038   # item: cbz x22, 17e1f8 -> mov w24, #1 (session counts as valid)
+site squad_local main 17c5f0 370007e8 d503201f   # counter: tbnz w8, #0, 17c6ec -> nop

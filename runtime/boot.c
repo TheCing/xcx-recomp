@@ -14,13 +14,17 @@
 #include <string.h>
 
 #include "achievements.h"
+#include "avatar_beard.h"
 #include "cfg.h"
 #include "cheats.h"
 #include "dev_state.h"
 #include "state_log.h"
 #include "dev_warp.h"
 #include "fs.h"
+#include "romfs_mods.h"
+#include "collect_sheets.h"
 #include "gfx.h"
+#include "minimap_tiles.h"
 #include "mod_state.h"
 #include "nvn_api.h"
 #include "test_hooks.h"
@@ -354,6 +358,46 @@ static void hang_watch(void *arg) {
     }
 }
 
+// XCX_FREEZE_REPORT=<seconds> (default 15, 0 off): when no frame has been presented for that long while the window is
+// visible and in focus, main.c rt_freeze_report writes crash.txt of kind freeze (every guest thread's wait and place,
+// the host threads' stacks, the log's last lines) and leaves the game running; when frames come back it adds how long
+// the freeze lasted. Once per run. A player who waits that long before opening Task Manager (which takes the focus)
+// then still has a report. Out of focus or minimized the count starts over: a game in the background may well not
+// present. Costs nothing per frame: it reads the present time hang_note_present keeps anyway.
+static volatile int32_t g_freeze_test;   // the crash test's freeze (crash_test): counted out of focus too
+
+static void freeze_watch(void *arg) {
+    int64_t limit = (int64_t)(uintptr_t)arg * 1000, seen = plat_cas64(&g_last_present_ms, 0, 0), stalled = 0,
+            frozen_at = 0, prev = (int64_t)plat_now_ms();
+    int reported = 0;
+    for (;;) {
+        plat_sleep_ms(1000);
+        int64_t last = plat_cas64(&g_last_present_ms, 0, 0), now = (int64_t)plat_now_ms(), step = now - prev;
+        prev = now;
+        if (last != seen) {   // frames again
+            seen = last;
+            stalled = 0;
+            if (reported == 1) {
+                rt_freeze_recovered((unsigned)((last - frozen_at) / 1000));
+                return;   // once per run: nothing left to watch
+            }
+            continue;
+        }
+        if (reported) continue;
+        if (!g_freeze_test && (!gfx_window_focused() || gfx_window_minimized())) {
+            stalled = 0;
+            continue;
+        }
+        // a step far past the sleep is the PC waking from sleep or hibernation (the clock ran on): count one second,
+        // not the time asleep. A watch thread that was starved instead counts on from there: a freeze still shows.
+        stalled += step < 2000 ? step : 1000;
+        if (stalled < limit) continue;
+        reported = 1;
+        frozen_at = last;
+        rt_freeze_report((unsigned)(stalled / 1000));   // the time counted: visible and in focus
+    }
+}
+
 static void hang_note_present(void) {
     static volatile int32_t started;
     plat_xchg64(&g_last_present_ms, (int64_t)plat_now_ms());
@@ -364,12 +408,19 @@ static void hang_note_present(void) {
     e = cfg_get("XCX_STATE_DUMP");
     s = e ? strtol(e, NULL, 10) : 0;
     if (s > 0) plat_thread_detach(plat_thread_new(state_watch, (void *)(uintptr_t)s, "state_watch"));
+    s = cfg_int("XCX_FREEZE_REPORT");
+    if (s > 120) s = 120;   // the settings row's range: past it clamps, as the menu shows it
+    if (s > 0) plat_thread_detach(plat_thread_new(freeze_watch, (void *)(uintptr_t)s, "freeze_watch"));
 }
 
 // XCX_CRASH_TEST=<frame>[:<kind>]: a debugging hook that crashes on purpose at that present, on the guest thread that
 // presents, to check the crash report (main.c crash_handler, rt_crash_fatal) and crash.txt. Kinds: write (default; a
 // write to address 0x10 in this executable), null (a call through a null pointer, rip 0), foreign (strlen in the C
-// runtime library reads address 8: a fault in another module, as in a driver), abort, fatal (rt_fatal).
+// runtime library reads address 8: a fault in another module, as in a driver), abort, fatal (rt_fatal), freeze (no
+// present for 25 s: the freeze report, counted out of focus too, then its "recovered" line), failfast (the process ends
+// the way Windows ends a corrupted one, plat_fail_fast: no report now, the "ended without a report" one at the next
+// start), kill (the process ends as when another program ends it, plat_kill_self: no report now or at the next start,
+// only a log line there).
 static size_t (*volatile crash_test_strlen)(const char *) = strlen;
 static void (*volatile crash_test_null)(void);
 
@@ -387,6 +438,17 @@ static void crash_test(uint64_t n) {
     else if (!strcmp(kind, "foreign")) rt_log("crash test: %zu", crash_test_strlen((const char *)(uintptr_t)8));
     else if (!strcmp(kind, "abort")) abort();
     else if (!strcmp(kind, "fatal")) rt_fatal("crash test: rt_fatal at present %llu", (unsigned long long)n);
+    else if (!strcmp(kind, "freeze")) {
+        plat_xchg32(&g_freeze_test, 1);
+        rt_log("crash test: no present for 25 s");
+        plat_sleep_ms(25000);
+    } else if (!strcmp(kind, "failfast")) {
+        rt_log("crash test: fail-fast at present %llu", (unsigned long long)n);
+        plat_fail_fast();
+    } else if (!strcmp(kind, "kill")) {
+        rt_log("crash test: ended as by another program at present %llu", (unsigned long long)n);
+        plat_kill_self();
+    }
     else *(volatile int *)(uintptr_t)0x10 = 1;
 }
 
@@ -404,8 +466,11 @@ void rt_frame_presented(const tex_t *t, uint64_t n) {
     rt_crowd_update();
     rt_day_length_update();
     rt_dawn_dusk_update();
+    rt_battle_results_update();
     rt_battle_music_update();
     mod_state_update();   // a save the game loaded: its mods' state (runtime/mod_state.c)
+    collect_box_update();   // the mods' collectibles in the item box (runtime/collect_box.c)
+    avatar_beard_present();   // the creator closed: its Mustache and Beard picks to their file (runtime/avatar_beard.c)
     int quit = 0;
     if (TEST_HOOKS_ON()) {
         quit = test_hooks_frame(n);   // a test plan that ended asks the run to end here
@@ -430,6 +495,8 @@ void rt_frame_presented(const tex_t *t, uint64_t n) {
     fflush(stdout);
     fflush(stderr);
     fs_save_flush();
+    avatar_beard_flush();
+    if (TEST_HOOKS_ON()) save_meta_flush();   // XCX_SAVE_META: the dumps still being written
     vk_pipeline_save();   // no-op without the Vulkan back end
     prof_write();
     fflush(stderr);
@@ -471,6 +538,8 @@ void rt_boot(void) {
     ldr_load(rt_config()->exefs);
     rt_patches_init();
     rt_dawn_dusk_init();
+    sim_online_init();   // host functions on the patch page before the seal below (sim_online.c)
+    rt_native_ui_route_fixed();   // the Online mode is applied: who owns the squad screen cards is fixed (native_ui_adapter.c)
     rt_aniso_init();
     frame_step_init();
     res_init();
@@ -480,10 +549,19 @@ void rt_boot(void) {
         test_weather_init();
         test_time_init();
         test_world_probe_init();   // the camera, the party leader, warp, jump, spots, turn
+        test_draw_init();          // what a draw is: XCX_DRAW_HIDE, XCX_DRAW_CALLERS, the plan's framedump
+        test_traces_init();        // plan lines fnrec and watch
+        test_dev_grant_init();     // XCX_DEV_GRANT
+        test_save_meta_init();     // XCX_SAVE_META
+        test_perf_init();          // the perf stepper, plan lines "perf" and "perfstep"
     }
     voice_lang_init();
+    minimap_tiles_init();   // the minimap's and map screen's grids and tiles for mods' tiles (runtime/minimap_tiles.c)
+    romfs_mods_claim_also(collect_sheets_claims);   // the Collectopedia's picture sheets (runtime/collect_sheets.c)
     cheats_start();
     achievements_start();
+    // the capabilities registered so far (mod_capability_set), for XCX Setup's Mods window (mods/capabilities.txt)
+    mod_capabilities_publish();
     dev_state_start();
     state_log_start();
     dev_warp_start();

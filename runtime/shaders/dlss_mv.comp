@@ -1,10 +1,10 @@
 #version 450
-// Camera motion vectors for DLSS (vk_dlss.c mv_pass): each pixel's depth is taken from this frame's clip space to last
-// frame's through one matrix, last frame's view-projection times the inverse of this frame's, which vk_dlss.c computes
-// in double precision on the CPU (XCX's world coordinates are in the thousands: a float inverse in the shader gave
-// vectors of a fraction of a pixel of noise on distant surfaces). The vector is last frame's window position minus this
-// frame's, in render pixels, without the jitter (DLSS's default convention). Objects that move on their own get only the
-// camera's motion.
+// Camera motion vectors for DLSS (vk_upscale.c mv_pass): each pixel's depth is taken from this frame's clip space to
+// last frame's through one matrix, last frame's view-projection times the inverse of this frame's, which vk_upscale.c
+// computes in double precision on the CPU (XCX's world coordinates are in the thousands: a float inverse in the shader
+// gave vectors of a fraction of a pixel of noise on distant surfaces). The vector is last frame's window position minus
+// this frame's, in render pixels, without the jitter (DLSS's default convention). Objects that move on their own get
+// only the camera's motion.
 // The replay's viewports have negative heights, so window y grows downwards from ndc y = +1; the game projects with
 // OpenGL clip depth (-w..w), which the depth buffer holds as z_ndc * 0.5 + 0.5.
 layout(local_size_x = 8, local_size_y = 8) in;

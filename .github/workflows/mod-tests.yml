@@ -1,14 +1,24 @@
 # The mod manager's tests on Linux and Windows: zip layouts, the layout planner, manual library entries, RAR
-# through xcx-unpack (built from deps/libarchive by tools/build_unpack.py) and the F1 Mods tab's library list (headless
-# ImGui), the mod state (runtime/mod_state.c with stubbed game memory), the checked hook sites of recomp/mod_state.py
-# and recomp/render_lists.py, reading cheats-enabled.txt (runtime/cheats.c), and the built-in cheats' registers
-# (tools/cheats.py register_leaks).
+# through xcx-unpack (built from deps/libarchive by tools/build_unpack.py), the F1 Mods tab's library list (headless
+# ImGui) and its zip unpacker (runtime/mod_zip.c on zips built by the test, against Setup's planner), the mod state
+# (runtime/mod_state.c with stubbed game memory) and the item box's room for mods' collectibles (runtime/collect_box.c),
+# the checked hook sites of recomp/mod_state.py
+# and recomp/render_lists.py, reading cheats-enabled.txt (runtime/cheats.c), the built-in cheats' registers
+# (tools/cheats.py register_leaks), the mod regions' own field objects (runtime/region_sets.c), where mod regions go
+# in the map's lists (runtime/region_order.c) and the minimap's and map screen's grids and tiles for mods
+# (runtime/minimap_tiles.c).
 # Windows builds with MSYS2 UCRT64 clang, the mingw target the release's llvm-mingw has; Linux with the
 # runner's clang. No game files.
 name: Mod manager tests
 
 on:
+  # master after a merge, and ci/* tags (a fork checks a commit there before it goes to a pull request).
+  # Other branch pushes are left to pull_request, so a PR commit runs once.
   push:
+    branches:
+      - master
+    tags:
+      - "ci/**"
   pull_request:
 
 permissions:
@@ -16,9 +26,6 @@ permissions:
 
 jobs:
   test:
-    # A push runs it, and so does a pull request from a fork, which runs in this repository rather than the fork's;
-    # a pull request from a branch of this repository was already run by its push.
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     strategy:
       fail-fast: false
       matrix:
@@ -56,7 +63,9 @@ jobs:
           # fails the job.
           "$XCX_CLANG" --version
           for t in tests/mods_archive_test.py tests/mods_library_test.py tests/mods_manager_test.py \
-                   tests/mod_state_test.py tests/hook_sites_test.py tests/cheats_state_test.py; do
+                   tests/mod_state_test.py tests/hook_sites_test.py tests/cheats_state_test.py \
+                   tests/region_layout_test.py tests/region_sets_test.py tests/region_order_test.py \
+                   tests/minimap_tiles_test.py tests/mod_zip_test.py; do
             python "$t" -v 2>&1 | tee test.log
             test "${PIPESTATUS[0]}" -eq 0
             if grep -E "\.\.\. skipped|skipped=" test.log; then echo "::error::$t skipped tests"; exit 1; fi

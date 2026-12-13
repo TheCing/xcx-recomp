@@ -8,9 +8,12 @@
 // X that clash with each other, and Y, which clashes with test's H (tools/cheats.py clashes). The cheats-enabled.txt
 // in the folder says which are on at load; then the steps given after "clash" run in order: "+<name>" switches a
 // cheat on, "-<name>" off, "?<name>" prints its clashes ("?A,B" those of several rows, as a group row asks;
-// "%<name>": into a 5-byte buffer, with how many fit), where a name is "A" for test's cheats and "mod:X", "mod:X#2"
-// for mod's. Prints "on <test's names>" after the load and after each step, then "all <every cheat on>" and
-// "sets <every cheat whose patch set is switched on>", as rt_patch_switch was last called for it.
+// "%<name>": into a 5-byte buffer, with how many fit), "*<name>" marks a cheat on until the next start only, "=<name>"
+// takes the mark off, "!" switches every cheat off (Turn all off) and "#" prints "count <cheats on>", where a name is
+// "A" for test's cheats and "mod:X", "mod:X#2" for mod's. The load drops the marked lines first, as the first load
+// of a run does. Prints "on <test's names>" after the load and after each step, then "all <every cheat on>",
+// "marked <every cheat on until the next start>" and "sets <every cheat whose patch set is switched on>", as
+// rt_patch_switch was last called for it.
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,13 +21,45 @@
 #include CHEATS_SOURCE   // runtime/cheats.c, see the test: it is built from a copy without its #embed
 
 static const char *mods_dir;
+static const RtLoaded main_module = {.name = "main"};
+
+// With --code-store leak|clear as the only arguments: two cheats run twice through the interpreter with code_store as
+// the code hook. A sets r0 (and with "clear" sets it back to 0); B is a mixed cheat whose one word is at main+0x310 and
+// writes it with offset register 0. Prints "log <text>" per log line and "shadow <value>" for B's word.
+static int no_read(void *ctx, uint64_t a, void *out, int n) { (void)ctx, (void)a, (void)out, (void)n; return 0; }
+static int no_write(void *ctx, uint64_t a, const void *in, int n) { (void)ctx, (void)a, (void)in, (void)n; return 0; }
+
+static int code_store_case(int clear) {
+    const char *text = clear ? "[A]\n40000000 00000000 00000008\n40000000 00000000 00000000\n"
+                               "[B]\n04000000 00000310 0000000C\n"
+                             : "[A]\n40000000 00000000 00000008\n[B]\n04000000 00000310 0000000C\n";
+    Source s = {.name = "mod"};
+    if (!cheat_parse(text, strlen(text), &s.cheats) || s.cheats.count != 2) return 2;
+    for (int k = 0; k < s.cheats.count; k++) s.cheats.cheats[k].enabled = 1;
+    static uint64_t addr[1] = {0x310};
+    static uint32_t shadow[1];
+    CodeCheat code[2] = {{.set = -1, .on = -1}, {.set = -1, .on = -1, .nwords = 1, .addr = addr, .shadow = shadow}};
+    s.code = code;
+    CheatEnv env = {.read = no_read, .write = no_write, .code = code_store, .ctx = &s};
+    for (int pass = 0; pass < 2; pass++) cheat_run(&s.cheats, &env);   // two passes: the line comes once
+    printf("shadow %x\n", shadow[0]);
+    cheat_free(&s.cheats);
+    return 0;
+}
 
 const char *romfs_mods_dir(void) { return mods_dir; }
-void rt_log(const char *fmt, ...) { (void)fmt; }
+void rt_log(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    printf("log ");
+    vprintf(fmt, ap);
+    printf("\n");
+    va_end(ap);
+}
 int cfg_bool(const char *name) { (void)name; return 0; }
 const RtGuestLayout *mem_layout(void) { return NULL; }
 int mem_frozen(uint64_t a) { (void)a; return 0; }
-const RtLoaded *ldr_module(int i) { (void)i; return NULL; }
+const RtLoaded *ldr_module(int i) { return i == 0 ? &main_module : NULL; }
 const RtConfig *rt_config(void) { return NULL; }
 void rt_mods_shutdown(void) {}
 static int patch_sets;
@@ -86,6 +121,10 @@ static void print_on(void) {
     for (int i = 0; i < nsources; i++)
         for (int k = 0; k < sources[i].cheats.count; k++)
             if (sources[i].cheats.cheats[k].enabled) label(i, k, name, sizeof name), printf(" %s", name);
+    printf("\nmarked");
+    for (int i = 0, at = 0; i < nsources; i++)
+        for (int k = 0; k < sources[i].cheats.count; k++, at++)
+            if (cheats_row(at).session) label(i, k, name, sizeof name), printf(" %s", name);
     printf("\nsets");
     for (int i = 0; i < nsources; i++)
         for (int k = 0; k < sources[i].cheats.count; k++)
@@ -111,12 +150,23 @@ static int clash_main(int argc, char **argv) {
         status_add("0000CC00", "0000CC00", "clash", note);
     }
     allowed = 1;   // XCX_CHEATS, which cfg_bool here leaves off
+    started = 1;   // cheats_start's flag, which cheats_on_count and cheats_all_off look for
     state_read();
+    state_drop_session();
     add_source("test", clash_text, sizeof clash_text - 1);
     add_source("mod", mod_text, sizeof mod_text - 1);
     loaded();
     print_on();
     for (int a = 3; a < argc; a++) {
+        if (argv[a][0] == '#') {
+            printf("count %d\n", cheats_on_count());
+            continue;
+        }
+        if (argv[a][0] == '!') {
+            printf("off %d\n", cheats_all_off());
+            print_on();
+            continue;
+        }
         int rows[4], nrows = 0;   // "?A,B": the clashes of several rows at once, as a group row asks
         char want[64], name[64];
         snprintf(want, sizeof want, "%s", argv[a] + 1);
@@ -136,13 +186,15 @@ static int clash_main(int argc, char **argv) {
             else printf("clashes %d %s\n", n, names);
             continue;
         }
-        cheats_set(row, argv[a][0] == '+');
+        if (argv[a][0] == '*' || argv[a][0] == '=') cheats_set_session(row, argv[a][0] == '*');
+        else cheats_set(row, argv[a][0] == '+');
         print_on();
     }
     return 0;
 }
 
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "--code-store")) return code_store_case(!strcmp(argv[2], "clear"));
     if (argc < 2) return 2;
     mods_dir = argv[1];
     if (argc > 2 && !strcmp(argv[2], "clash")) return clash_main(argc, argv);
@@ -150,7 +202,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < nstate; i++) {
         printf("line ");
         for (const char *p = state[i]; *p; p++) putchar(*p == '\t' ? '|' : *p);
-        printf("\n");
+        printf("%s\n", state_session[i] ? "|session" : "");
     }
     return 0;
 }

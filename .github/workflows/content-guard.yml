@@ -1,7 +1,13 @@
 name: Content guard
 
 on:
+  # master after a merge, and ci/* tags (a fork checks a commit there before it goes to a pull request).
+  # Other branch pushes are left to pull_request, so a PR commit runs once.
   push:
+    branches:
+      - master
+    tags:
+      - "ci/**"
   pull_request:
 
 jobs:
@@ -14,17 +20,23 @@ jobs:
           python-version: "3.12"
       - run: python tools/check_content.py
       # Day length's clock arithmetic on a simulated game clock (runtime/day_length.h through tests/day_length_check.c),
-      # Battle music's rule on a simulated battle director and music manager (tests/battle_music_check.c)
+      # Battle results' second (runtime/battle_results.c through tests/battle_results_check.c, the game's side simulated),
+      # Battle music's rule on a simulated battle director and music manager (tests/battle_music_check.c),
+      # the Enemy Index filter list grown by mod region checkboxes (runtime/region_book.h through tests/region_book_check.c),
+      # the Collectopedia's pages for mod regions (runtime/collect_regions.c through tests/collect_regions_check.c)
       # and every settings description in every menu language fitting the menu's description pane. The runner's clang;
       # a skip for want of it fails (it would be a pass that tested nothing). No game files.
-      - name: Day length, battle music and menu text tests
+      - name: Day length, Battle results, battle music, Enemy Index, Collectopedia pages and menu text tests
         env:
           XCX_CLANG: clang
           XCX_REQUIRE_CLANG: "1"
         run: |
           clang --version
           python tests/day_length_test.py -v
+          python tests/battle_results_test.py -v
           python tests/battle_music_test.py -v
+          python tests/region_book_test.py -v
+          python tests/collect_regions_test.py -v
           python tests/menu_text_test.py -v
           python tests/cfg_rows_test.py -v
           python tests/release_tools_test.py -v
@@ -54,10 +66,10 @@ jobs:
       # fake exe and temporary folders. No game files.
       - name: run_game.py test
         run: python tests/run_game_test.py -v
-      # The game side of Day length and of Dawn and dusk / Night darkness, which only the whole game build links.
+      # The game side of Day length, Dawn and dusk / Night darkness and Battle results, which only the whole game build links.
       # -Wno-bitwise-instead-of-logical: Ubuntu's clang warns on runtime/simd_fp.h (macro FOK, through host.h).
-      - name: Compile the Day and night runtime files
-        run: clang -std=gnu11 -fsyntax-only -Wall -Wextra -Werror -Wno-bitwise-instead-of-logical -Iruntime runtime/day_length.c runtime/dawn_dusk.c
+      - name: Compile the Game tab settings' runtime files
+        run: clang -std=gnu11 -fsyntax-only -Wall -Wextra -Werror -Wno-bitwise-instead-of-logical -Iruntime runtime/day_length.c runtime/dawn_dusk.c runtime/battle_results.c
       - name: Compile the Battle music runtime file
         run: clang -std=gnu11 -fsyntax-only -Wall -Wextra -Werror -Wno-bitwise-instead-of-logical -Iruntime runtime/battle_music.c
       # tools/dev_build.py's lift key, its fallbacks and its install, with stand-ins for the tools it runs. No game files.

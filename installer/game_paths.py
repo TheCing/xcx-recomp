@@ -70,7 +70,12 @@ class GamePaths:
 
     def __contains__(self, path):
         key = path.replace('\\', '/').strip('/').lower()
-        return key in self.loose or xxh64(('/' + key).encode('utf-8')) in self.hashes
+        return key in self.loose or self.in_archive(key)
+
+    def in_archive(self, path):
+        """Whether sts.arh has the file (a loose file of the RomFS is not in it)."""
+        key = path.replace('\\', '/').strip('/').lower()
+        return xxh64(('/' + key).encode('utf-8')) in self.hashes
 
     @classmethod
     def of_install(cls, dest):

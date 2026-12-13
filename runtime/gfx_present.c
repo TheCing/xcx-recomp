@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "avatar_beard.h"
 #include "cfg.h"
 #include "flight.h"
 #include "fs.h"
@@ -72,6 +73,7 @@ void gfx_window_focus_changed(int in) {
 void gfx_window_closed(void) {
     rt_log("gfx: window closed; exiting");
     fs_save_flush();
+    avatar_beard_flush();   // the creator's Mustache and Beard picks not written yet
     vk_pipeline_save();
     prof_write();   // plat_exit runs no atexit handlers
     plat_exit(0);
@@ -232,6 +234,7 @@ uint64_t gfx_vsync_time_ns(uint64_t tick) { return (uint64_t)g_vs_start_ns + tic
 
 // ---- focus
 int gfx_window_focused(void) { return g_focused; }
+int gfx_window_minimized(void) { return wsys_minimized(); }
 unsigned gfx_window_focus_messages(void) { return (unsigned)g_focus_msgs; }
 
 // Present path (g_pl held): a settings change (cfg_version) reaches the window thread, which applies a changed size or

@@ -40,8 +40,10 @@ void menu_event_focus(int focused);
 void menu_event_text(const char *utf8);   // typed text (SDL_EVENT_TEXT_INPUT)
 
 // ---- the text entry (swkbd_sdl.c), any thread: while one is up the overlay shows a text field over the game instead of
-// the menu, the events above go to it and menu_toggle does nothing. Someone must keep presenting meanwhile
-// (vk_present_repeat, vk.h): the game waits for the answer and presents nothing. max_len and min_len count UTF-16 units
+// the menu, the events above go to it and menu_toggle does nothing. Someone must keep presenting meanwhile: for the
+// applet's keyboard the game waits for the answer and presents nothing, so the entry's thread repeats the last frame
+// (vk_present_repeat, vk.h); for the native screens' join entry (SwkbdRequest.game_presents) the game keeps presenting
+// and the overlay draws the field in each of its presents, so nothing repeats. max_len and min_len count UTF-16 units
 // (0: no limit); disabled and digits_only as swkbd_allowed (swkbd.h).
 void menu_text_begin(const char *prompt, const char *initial, int max_len, int min_len, uint32_t disabled,
                      int digits_only);
@@ -63,7 +65,7 @@ typedef struct {
 } MenuTarget;
 // Lays out this frame's overlay; 1 when there is something to draw. frame: the presented frame (0 unknown). *shot: a
 // path when the test hook wants this frame's swapchain image saved, else NULL. The first open starts ImGui's Vulkan
-// back end and uploads the font. With the menu closed it costs two loads and a compare.
+// back end and uploads the font. With the menu closed and nothing else on screen it costs two loads and a compare.
 int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const char **shot);
 // Records the frame menu_overlay_frame laid out into cb, which is inside dynamic rendering on the image.
 void menu_overlay_draw(VkCommandBuffer cb);

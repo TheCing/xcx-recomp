@@ -1,5 +1,5 @@
 #version 450
-// DLSS's picture into a copy of the game's target with the target's own alpha kept (vk_dlss.c put_output). A menu's
+// DLSS's picture into a copy of the game's target with the target's own alpha kept (vk_upscale.c put_output). A menu's
 // model view (Ground Gear, Fashion Gear) is scaled into a target whose alpha the menu then lays the model over its
 // backdrop with; the game's scaling draw writes red, green and blue only. A blit of DLSS's output would write alpha
 // too, and the backdrop around the model went black.

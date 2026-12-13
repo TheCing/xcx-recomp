@@ -72,8 +72,9 @@ what is in `mods/`:
 
 - The library publishes two lists. `index.json` (format 2) holds only what every released manager can install: Lua
   mods and zips downloaded from their link; the game's F1 Mods tab and Setup 0.1.21 read it. `index-3.json` (format 3)
-  holds every entry, also those below that only this manager installs (downloaded from their page, in parts, RAR);
-  Setup reads it, and `index.json` when the library has no `index-3.json` yet. An entry or part with a field of the
+  holds every entry, also those below that only this manager installs (downloaded from their page, in parts, or RAR);
+  Setup reads it, and `index.json` when the library has no `index-3.json` yet. The game reads only its authors and mod
+  names from it, for the F1 menu's Credits tab (`runtime/mod_library.c`, `modlib_authors`). An entry or part with a field of the
   wrong type, or an id another entry already has, is left out.
 - Lua mods are hosted in the library; each file is checked against the size and SHA-256 in the index. They
   are on when listed in `mods/enabled.txt` and apply when the game starts.
@@ -82,6 +83,18 @@ what is in `mods/`:
   out. **Add archive...** does the same for a zip or RAR the player downloaded. They are on when listed in
   `mods/romfs-enabled.txt`, which the game reads again twice a second (`runtime/romfs_mods.c`), so they switch while
   it runs.
+- What the game reads from a mod's own folder rather than from its `romfs/` goes to `mods/<id>/` with it, from beside
+  the archive's `romfs/` folder (or from the top folder, for an archive without one): the mod's `mod.json`, which
+  names its regions, flags, rewards and rows ([mod-state.md](mod-state.md)), its `cheats/` for the Cheats tab (a
+  cheat that changes code is built in at the next Setup run, like any cheat file put in `mods/`), its `minimap/`
+  tiles for the field minimap and `mapscreen/` tiles for the map screen ([regions.md](regions.md), "The minimap's
+  picture") and its `collectopedia/` pictures for its collectibles
+  ([collectopedia-pictures.md](collectopedia-pictures.md)). The names match in any case and are installed as the game
+  spells them. An archive with two `romfs/` folders has no one folder of the mod, so nothing is taken from beside them.
+  The game's F1 Mods tab does the same for the zips it installs. Releases up to 0.1.23, Setup and game alike, unpack
+  only `romfs/`, so a mod installed with them loses these files; the library's lists do not tell such zips apart. The
+  list is `MOD_ROOT` in `installer/mod_layout.py` and in `runtime/mod_zip.h`; a new file the game reads there is one
+  entry in each.
 - Some sites let people download only from the mod's own page (Nexus Mods). The library lists such a mod with
   `"download": "manual"`, the file's page, its name, size and SHA-256. **Install** then explains that, opens the page
   in the browser on request and asks for the downloaded file; the manager checks it against the library like a
@@ -100,6 +113,18 @@ what is in `mods/`:
 - A map mod's pieces, `map/ma9990.pieces/` (`pieces.txt` and the chunk files it names), are installed as they come
   and put together with the game's map by the game at start-up. The layout check counts them as the game's when
   `map/ma9990.wismhd` is a game file, so they are named as map pieces, not as files the game lacks.
+- A region mod's paint files, `zone/zone0001/<name>.json` ([region-paint.md](region-paint.md)), are installed as they
+  come and painted onto the game's region map by the game at start-up. The layout check counts them as the game's
+  when `zone/zone0001.atr` is a game file, so they are named as paint files, not as files the game lacks.
+- A zone's placement records as JSON, `gimmick/<zone>/arrangement_<x>/<name>.json`
+  ([placement-files.md](placement-files.md)), are installed as they come and combined into the game's
+  `gimmick/<zone>/arrangement_<x>.gimk` by the game when the zone loads. The layout check counts them as the game's
+  when that placement file is a game file, so they are named as placement records, not as files the game lacks.
+- A file patch, `<path>.xpatch` ([file-patches.md](file-patches.md)), is installed as it comes and put on the game's
+  own copy of `<path>` when the game opens it. The layout check counts it as the game's when `<path>` is a file of the
+  game's archive (`sts.arh`), so a mod of only patches is placed as surely and its patches are named as file patches;
+  a patch of any other file (a loose file of the RomFS too), or of a placement file the same package has records
+  for, is never used and is named with the files the game lacks.
 - `python -m installer.mods --dest DIR install ID --file A --file B` installs a library entry from downloaded files
   from a console, as the window does.
 - Archives: zip through Python's `zipfile`, RAR 4 and 5 through `bin/xcx-unpack` (`installer/unpack.c` over the RAR
@@ -123,32 +148,54 @@ what is in `mods/`:
   before installing whenever the archive is not a plain `romfs/` one. `python -m installer.mods --dest DIR add FILE`
   prints the same lines and needs `--yes` (and `--top FOLDER` for a pick) in those cases.
 - A game-file mod unpacked into `mods/` by hand, as its download comes, is moved to `mods/<id>/romfs/` the next time
-  either manager lists the mods: a folder named after the mod (`Unburger Patch` becomes `unburger-patch`), the Switch
-  SD card layout (`atmosphere/contents/0100453019AA8000/romfs`, `contents/<title id>/romfs`, `<title id>/romfs`), a
-  bare `romfs/` (those three become `romfs-mod`, `romfs-mod-2` ...) and `romfs/mod/`. It starts off. A folder neither
-  manager can use (no `romfs` folder, two of them, another game's title ID, a Lua mod with a folder name that is not an
-  id, a zip) gets a line saying why, in the F1 Mods tab and in Setup's Mods window. `installer/mods.py` and
-  `runtime/mod_library.c` both carry these rules (`normalise`); `tests/mods_manager_test.py` checks they agree.
+  either manager lists the mods: a folder named after the mod (`Unburger Patch` becomes `unburger-patch`), the Switch SD
+  card layout (`atmosphere/contents/0100453019AA8000/romfs`, `contents/<title id>/romfs`, `<title id>/romfs`), a bare
+  `romfs/` (those three become `romfs-mod`, `romfs-mod-2` ...) and `romfs/mod/`. It starts off. What sat beside the
+  `romfs` folder from `MOD_ROOT` (`mod.json`, `cheats/`, `minimap/`, `mapscreen/`, `collectopedia/`, in any case) moves
+  to `mods/<id>/` first, never over a name already there; when that fails, the `romfs` folder stays where it was (a
+  folder named after the mod also keeps its name), the line says so, and the next listing tries again. A mod already in
+  `mods/<id>/romfs/` is left as it is, so there the names must be spelled as the game opens them on Linux; a mod an
+  older Setup or game moved keeps its `mod.json` where that left it (`mods/<id>/<folder>/mod.json`): move it up by hand.
+  A folder neither manager can use (no `romfs` folder, two of them, another game's title ID, a Lua mod with a folder
+  name that is not an id, a zip) gets a line saying why, in the F1 Mods tab and in Setup's Mods window.
+  `installer/mods.py` and `runtime/mod_library.c` both carry these rules (`normalise`); `tests/mods_manager_test.py`
+  checks they agree.
+- An enabled game-file mod whose `mod.json` requires a capability the build lacks or has off is not loaded; the Mods
+  window's State column says so in the F1 Mods tab's words, from what the game wrote at its last start
+  (`mods/capabilities.txt`), or says what the mod needs when that file is missing or older than the game: [mod-state.md](mod-state.md),
+  "Mods that need a capability".
 - When two game-file mods have the same file, the one higher in `mods/romfs-enabled.txt` wins; a mod turned on goes
   to the top, and the F1 Mods tab's **Mod priority** list moves mods up and down. Data tables (`bdat/*.bdat`) that several
   of them have are merged instead (`runtime/bdat_merge.c`), table by table and row by row against the game's own
   copy, the higher mod winning where two change the same thing; the rules are in [bdat-merge.md](bdat-merge.md). The
   merged file and a report of every change left out or settled by priority go to `<profile>/bdat-merge/`, and the
-  Mods tab shows them; `tests/bdat_merge_test.py` covers the rules.
+  Mods tab shows them; `tests/bdat_merge_test.py` covers the rules. Content mods' region, flag, reward, site and row
+  numbers are handed out first, so two of them can sit side by side ([mod-ids.md](mod-ids.md)). A zone's placement
+  files (`gimmick/<zone>/arrangement_*.gimk`: where its NPCs, collection points, enemies and location boxes stand) are
+  combined label by label the same way, and a mod can ship only its own records there as JSON
+  ([placement-files.md](placement-files.md)).
+- A mod that changes the world map ships only the pieces it changed, in `romfs/map/ma9990.pieces/`; the game puts the
+  map together from its own files and every enabled mod's pieces, the higher mod winning where two change the same
+  entry: [map-mods.md](map-mods.md). The map is put together once per start, so turning such a mod on or off applies
+  at the next start.
 
 Saves are never touched. The game uses a game-file mod's copy the next time it loads the file, so data read at
-start-up (the bdat tables) needs a restart.
+start-up (the bdat tables, map pieces) needs a restart.
 
-Game-file mods keep their own flags and survey reward marks in a file next to each save slot, never in the game's
-save: [mod-state.md](mod-state.md). A game-file mod can also add map regions of its own, with hexagons, a survey rate,
-rewards and rows in the survey panels: [regions.md](regions.md).
+Game-file mods keep their own flags and survey reward marks in a file next to each save slot, never in the game's save:
+[mod-state.md](mod-state.md). A game-file mod can also add map regions of its own, with hexagons, a survey rate, rewards
+and rows in the survey panels: [regions.md](regions.md), and one made step by step in
+[making-a-region-mod.md](making-a-region-mod.md). A file of the game's archive that a mod changes only a little can
+ship as a patch of the game's copy instead of the whole file: [file-patches.md](file-patches.md).
 
 The game's F1 menu has the same manager on its **Mods** tab (`runtime/mod_library.c`: WinHTTP downloads on Windows,
-curl on Linux, `runtime/mod_zip.c` unpacks), with the same checks and folder layout. Both write
+curl on Linux, `runtime/mod_zip.c` unpacks), with the same checks and folder layout, `MOD_ROOT` included, except
+that it reads every name as UTF-8 and refuses one that is not (Setup reads a name without the zip's UTF-8 flag as
+CP437), refuses a path of 1024 bytes or more than 128 parts, and compares case in ASCII only. Both write
 `mods/<id>/library.ini` (name, author, version, kind; a part also group and group_name), so each sees the other's
 installs and updates. Its list holds 64 mods; past that, the tab says how many are not listed.
 
-Setup's look (`installer/theme.py`) takes the colours of the F1 menu (`runtime/ui/menu.cpp`, `style_init`).
+Setup's look (`installer/theme.py`) takes the colors of the F1 menu (`runtime/ui/menu.cpp`, `style_init`).
 
 ## Setup steps
 
@@ -204,7 +251,7 @@ Setup's look (`installer/theme.py`) takes the colours of the F1 menu (`runtime/u
    warns, the game runs without DLSS, and the next run of the setup tries again.
 7. **Clean up** the temp folder (generated C and objects, about 1.3 GB).
 
-A cancelled or failed setup resumes from the last finished step (`xcx-install.json`).
+A canceled or failed setup resumes from the last finished step (`xcx-install.json`).
 
 ## Command line
 
@@ -238,7 +285,7 @@ python -m installer --base FILE --update FILE --keys FILE --lang CODE --dest DIR
 - stdout: one JSON event per line, types `start`, `plan`, `step` (started, done, skipped), `progress` (step, phase,
   done/total/unit), `space` (bytes needed and free on the install disk and the temp disk), `warning`, `error`, `end` (`installer/events.py`). Messages are ids with parameters;
   `installer/text/en.json` holds their English text. The human-readable log goes to `<temp>/logs/`.
-- Exit codes: 0 done, 1 failed, 2 bad command line, 3 cancelled. The window cancels with Ctrl+Break to the
+- Exit codes: 0 done, 1 failed, 2 bad command line, 3 canceled. The window cancels with Ctrl+Break to the
   installer's process group.
 - Each step records a key over its inputs (runner.py). A step with the recorded key and intact output is skipped, so
   resume and update are one rule; output kept from another release is re-hashed first.
@@ -253,7 +300,7 @@ python -m installer --base FILE --update FILE --keys FILE --lang CODE --dest DIR
   CLI as `--base FOLDER` without `--update`; a folder that is no extracted game is refused in the form.
   `--selftest [--shots DIR]` builds every screen in both languages and closes itself. `--mods-index FILE|URL` gives
   the Mods window another library index (format 2 or 3; an `https://` link or a file), to try entries before they are
-  published; the window says so in the warning colour while one is in use.
+  published; the window says so in the warning color while one is in use.
 - `tests/installer_gui_test.py`: event model, form, catalogs, cancel, the self-closing window and one end-to-end run
   of the CLI in `--verify` mode (needs `build/install-test` and `build/extracted/v121`; see its docstring).
 - `tests/installer_play_test.py`: the finished-build marker, where Setup looks for one, the arguments the game gets and
@@ -365,7 +412,9 @@ For a release:
 2. Tag that commit `v<VERSION>` and push the tag. A tag that differs from `VERSION` stops the run. A passing run
    creates a draft release with the three packages and generated notes; put the printed notes above them and edit.
 3. Prove the packages locally. `--prove` reads `generated/upd`, `build/extracted/upd` and `build/upd/shaders`, which are
-   game-derived, so it never runs on a runner. Its shader probes need a census: make one once, from the shaders a local
+   game-derived, so it never runs on a runner. It runs the probes, and `--probe-kernel` once more under each mitigation
+   `tools/mitigated_run.py` can force (Windows; one the PC cannot enforce, such as shadow
+   stacks without a CPU that has them, prints "not run here"). Its shader probes need a census: make one once, from the shaders a local
    2.0.0 build met in play (`build/upd/shader-programs.bin`). Download both packages from the draft, then:
 
    ```sh

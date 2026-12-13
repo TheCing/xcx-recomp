@@ -46,6 +46,14 @@ at the call site (an adrp in it encoded again for the site); a conditional skip 
 the cave stay branches inside the inlined body (`<word>@<index>` words, recomp/patches.py), and a b or bl out of the
 cave as its last word is encoded again for the site.
 
+A cave that adds a constant from a literal load to a stored float (ldr sA, [xB, #o]; ldr sC, <label>; fadd sA, sA,
+sC; str sA, [xB, #o]: Moon Jump adds 3.0 to the leader's height) is taken to step once per 30 fps frame, as cheats
+written for the console do: the code such a cheat hooks runs a fixed number of times a frame, so above 30 fps it would
+push faster. Its constant is multiplied by the patch page's +0x4c, 30 / frame rate (1.0 outside the 60 fps mode,
+runtime/frame_rate.c), with the two registers it borrows saved on the stack around the load (pace_words()), so it pushes
+at the console's pace at any frame rate. The shape alone decides: a cave of this shape on code that runs once per event
+rather than per frame would be scaled too.
+
 Standard library and recomp/ only.
 """
 import argparse
@@ -419,6 +427,51 @@ def literal(x, a, writes):
     raise ValueError(f'the code cave has a literal load {x:08X} that cannot be rebuilt')
 
 
+STEP = 0x4C   # the patch page's 30 / frame rate (recomp/patches.py @page, runtime/frame_rate.c)
+
+
+def per_frame_add(words, i):
+    """Whether words[i], a literal load of a float (ldr sC, <label>), is the step of a stored float the cave adds it to
+    each run: fadd sA, sA, sC (either order, sA not sC) within the next three words, right before str sA, [xB, #o],
+    where sA last got its value from ldr sA, [xB, #o]. sC must not be written in between. A word that may write sA or sC
+    and is not one of these (any word whose first register field names it, but a str) ends the match: an unclear cave
+    keeps its constant."""
+    def writes(w, r):
+        return w & 0x1F == r and w & 0xFFC00000 != 0xBD000000   # not str s
+    x = words[i]
+    if x & 0xFF000000 != 0x1C000000:   # ldr s, literal
+        return False
+    c = x & 0x1F
+    for j in range(i + 1, min(i + 4, len(words) - 1)):
+        w = words[j]
+        if w & 0xFFE0FC00 == 0x1E202800:   # fadd s
+            d, n, m = w & 0x1F, w >> 5 & 0x1F, w >> 16 & 0x1F
+            if d == c or (n, m) not in ((d, c), (c, d)):
+                return False
+            st = words[j + 1]
+            if st & 0xFFC0001F != 0xBD000000 | d:   # str sA, [xB, #o]
+                return False
+            ld = 0xBD400000 | (st & 0x3FFFE0) | d   # ldr sA, [xB, #o]
+            last = next((words[k] for k in range(j - 1, -1, -1) if k != i and writes(words[k], d)), None)
+            return last == ld
+        if writes(w, c):
+            return False
+    return False
+
+
+def pace_words(c, d):
+    """The words that multiply sC by the patch page's 30 / frame rate, keeping every other register: a vector register
+    (the lowest of v16-v18 that is neither sC nor sA = d) and x9, saved whole below sp and loaded back."""
+    t = next(r for r in (16, 17, 18) if r not in (c, d))
+    return [0x3C9E0FE0 | t,              # str qT, [sp, #-32]!
+            0xF9000BE9,                  # str x9, [sp, #16]
+            '@page:x9',                  # adrp x9, <patch page>
+            0xBD400120 | STEP // 4 << 10 | t,   # ldr sT, [x9, #0x4c]
+            0x1E200800 | t << 16 | c << 5 | c,  # fmul sC, sC, sT
+            0xF9400BE9,                  # ldr x9, [sp, #16]
+            0x3CC207E0 | t]              # ldr qT, [sp], #32
+
+
 def cave_body(writes, caves, start, back, call):
     """([(address, word)], exits) of the cave entered at start: the words that run, followed through its branches
     inside the cave, in address order (so a word that falls through is followed by the next one); exits: the addresses
@@ -482,6 +535,9 @@ def convert(main, writes, shared=None):
                 lit = literal(x, at, writes)
                 if lit is not None:
                     out += lit
+                    if per_frame_add(words, i):
+                        j = next(k for k in range(i + 1, len(words)) if words[k] & 0xFFE0FC00 == 0x1E202800)
+                        out += pace_words(x & 0x1F, words[j] & 0x1F)
                     continue
                 t = local_target(x, at)
                 if t is not None and (t in inside or t in exits):
@@ -534,7 +590,7 @@ def convert(main, writes, shared=None):
             sites[a] = repl
             continue
         want = main.effect(orig, a)[1]
-        got = [e[1] for e in (main.effect(x, a) for x in repl) if e[1]]
+        got = [e[1] for e in (main.effect(x, a) for x in repl if not isinstance(x, str)) if e[1]]
         if (got[0] if got else None) != want or len(got) > 1:
             # a nop over adds / subs Rd, Rd, #imm: subtract 0 instead, the flags still written and Rd unchanged
             if repl == [NOP] and orig & 0x1F000000 == 0x11000000 and orig & 0x20000000 and \
@@ -757,7 +813,8 @@ def clashes(main, cheats, combos, shared=None):
 
 
 def site_line(name, main, a, repl):
-    words = ' '.join(f'{w[1]:08x}@{w[2]}' if isinstance(w, tuple) else f'{w:08x}' for w in repl)
+    words = ' '.join(f'{w[1]:08x}@{w[2]}' if isinstance(w, tuple) else w if isinstance(w, str) else f'{w:08x}'
+                     for w in repl)
     return f'site {name} main {a:x} {main.word(a):08x} {words}'
 
 

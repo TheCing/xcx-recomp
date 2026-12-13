@@ -223,6 +223,11 @@
  "mods.state_update": "Update available",
  "mods.state_on": "On",
  "mods.state_off": "Off",
+ "mods.state_needs": "On, not loaded: needs {names}",
+ "mods.state_needs_bad": "On, not loaded: the requires list in its mod.json is not a list of names",
+ "mods.state_two": "{first}; {second}",
+ "mods.state_and_needs": "{state}. Needs: {names}",
+ "mods.state_and_needs_bad": "{state}. The requires list in its mod.json is not a list of names",
  "mods.install": "Install",
  "mods.update": "Update",
  "mods.turn_on": "Turn on",
@@ -316,6 +321,10 @@
  "mods.parts_pick": "Pick the parts to download:",
  "mods.manual_pick_many": "Choose the downloaded files...",
  "layout.bdat_json": "{count} of these are bdat tables as JSON (the format of bdat-toolset): the game merges them into its bdat files when it starts, so they apply at the next start.",
+ "layout.placement_json": "{count} of these are placement records as JSON (gimmick/.../arrangement_.../): the game combines them into its placement files when an area loads, so they apply at the next area load.",
  "layout.map_pieces": "{count} of these are map pieces (map/ma9990.pieces/): the game puts them together with its own map when it starts, so they apply at the next start.",
+ "layout.region_paint": "{count} of these are region paint files (zone/zone0001/): the game paints them onto its region map when it starts, so they apply at the next start.",
+ "layout.file_patches": "{count} of these are file patches (.xpatch): the game puts each on its own copy of the file when it opens it.",
+ "layout.mod_root": "Kept in the mod's own folder, where the game reads them: {files}.",
  "mods.overlap_note": "{name} and {others} are both on; one contains the other. That is fine: where both set the same value the game takes it once."
 }

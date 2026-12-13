@@ -3,7 +3,7 @@ survey rate, rewards and rows in the survey panels (docs/regions.md). Every site
 instruction word (WORDS) when the code is generated; runtime/regions.c answers the hooks. The sites, in order: the hex
 table switch, the minimap, the Segments tab's markers and layers, the Survey Reward List, Region Intel on the Segments,
 FrontierNav and Map tabs, Map Shortcuts, far regions' segment slots and the manager's slot loops, the field-region
-test, the probe reveal and the discovery flag.
+test, the probe reveal, the discovery flag, the field objects' region sets and the Enemy Index filter.
 
 The first piece, the hex table. The segment manager's init (main+0x3fd110) fills one slot per map region id 0..23 and asks main+0x3fe1f4 for each
 slot's hex table: a fixed switch that knows ids 2-7, 10 and 13-16 only (SEG_Terminal1501, ...) and returns the table
@@ -47,7 +47,7 @@ REWARD_LOOKUPS = {0x85686c: 0, 0x855fd0: 19}   # mov x8, xzr -> the register hol
 # Region Intel (hold ZL on the Segments tab): 12 rows, 11 regions + Mira, filled by main+0x84edd0 into the panel
 # (allocated 0x19a8 bytes at main+0x840a50, rows of 0x38 bytes from panel+0x1708), shown by a list (panel+0xb38) with
 # one widget per "mc_List%02d" node of the menu layout, at most 12 (the list keeps them inline at list+0x1c0, 0x48
-# each, count at list+0x520). When a mod region exists, runtime/regions.c gives the panel room for 16 rows and 16
+# each, count at list+0x520). When a mod region exists, runtime/regions.c gives the panel room for 12 + 48 rows and
 # widgets past its end: the alloc size, the list's widget block and count (all their uses, below), the widget limit,
 # the fill (mod regions before Mira, as many as the layout has rows for), the row callback and the destructor.
 INTEL_ALLOC_SIZE = 0x840a50        # mov w0, #0x19a8
@@ -77,8 +77,8 @@ INTEL_WORDS = {INTEL_ALLOC_SIZE: 0x52833500, INTEL_ALLOC_CALL: 0x942e8362, INTEL
 # the row callback (main+0x86b5cc), the current entry (main+0x868834), the selection (main+0x86a188) and the map's
 # "can jump" / "jump" (main+0x7a5dec, main+0x7fd200, a switch whose continent cases post a "show region" command) all
 # stop at index 7. When a mod region exists, runtime/regions.c moves the list's widgets past the panel's end (as for
-# Region Intel above) and takes over those six functions for an entry past the 8th: a mod region, in id order, shown
-# like a continent.
+# Region Intel above) and takes over those six functions for an entry past the 8th: a mod region, shown like a
+# continent where runtime/region_order.c places it.
 SHORTCUT_ALLOC_SIZE = 0x841850     # mov w0, #0x7f8
 SHORTCUT_ALLOC_CALL = 0x841864     # bl main+0x13e17f0
 SHORTCUT_MAX = 0x67d73c            # mov w4, #8; x19 = the list
@@ -108,6 +108,11 @@ SHORTCUT_WORDS = {SHORTCUT_ALLOC_SIZE: 0x5280ff00, SHORTCUT_ALLOC_CALL: 0x942e7f
 # main+0x84e390), a list (panel+0x508) of up to 11 widgets inline (0x48 at list+0x1c0, count at list+0x4d8) through the
 # row function main+0x85057c (cmp w2, #10). Its own copy of the list template: the sites below mirror INTEL's.
 MI_ROW = 0x85057c
+# The fill main+0x84e390 has the mission manager count the current missions per region into a sorted tree
+# (main+0xd51bc: nodes {left +0, right +8, u32 region +0x1c, u32 count +0x20}), then reads the 11 regions' counts from
+# it. After `ldr x1, [sp, #8]` (the tree's root, where the paths with and without a mission manager join; x19 = the
+# panel) the generated C lets runtime/regions.c read the mod regions' counts from the same tree.
+MI_TREE = 0x84e3f0
 MI_MAX = 0x670674                       # mov w4, #11; x19 = the list
 MI_COUNT_LOADS = {0x6706c0: (21, 0), 0x670780: (27, 19), 0x67078c: (8, 19), 0x6707cc: (8, 19), 0x671624: (20, 19),
                   0x67168c: (8, 0), 0x671768: (9, 0), 0x67177c: (8, 0), 0x671dc8: (20, 19), 0x671e78: (20, 19)}
@@ -115,7 +120,7 @@ MI_COUNT_STORES = {0x670570: (31, 19), 0x670700: (31, 19), 0x6707d4: (8, 19), 0x
                    0x671df8: (31, 19), 0x671eac: (31, 19)}
 MI_BLOCK_ADDS = {0x6706c8: (20, 0), 0x67162c: (0, 19), 0x6716a0: (8, 0), 0x67176c: (8, 0), 0x67178c: (9, 0),
                  0x671dd0: (0, 19), 0x671e80: (0, 19)}     # add xd, xn, #0x1c0 (#0x178: the last widget)
-MI_WORDS = {MI_ROW: 0x7100285f, MI_MAX: 0x52800164,
+MI_WORDS = {MI_ROW: 0x7100285f, MI_MAX: 0x52800164, MI_TREE: 0xf94007e1,
             0x6706c0: 0xf9426c15, 0x670780: 0xf9426e7b, 0x67078c: 0xf9426e68, 0x6707cc: 0xf9426e68,
             0x671624: 0xf9426e74, 0x67168c: 0xf9426c08, 0x671768: 0xf9426c09, 0x67177c: 0xf9426c08,
             0x671dc8: 0xf9426e74, 0x671e78: 0xf9426e74,
@@ -206,6 +211,75 @@ SLOT_WORDS = {0x3fe9d0: 0x5284a20a, 0x3ffb14: 0x5284a209, 0x563490: 0x5284a20a,
               0x563898: 0x5284a208, 0x563940: 0x5284a209, 0x5639c8: 0x5284a20b, 0x5639dc: 0x5284a20a,
               0x563a40: 0x5284a20a, 0x563b00: 0x5284a209, 0x563b70: 0x5284a20a, 0x563c20: 0x5284a209,
               0x563d10: 0x5284a20a, 0x56410c: 0x5284a20a, 0x5643f8: 0x5284a20a}
+# A mod region's own field objects (runtime/region_sets.c). The field object manager's region change, four copies:
+# stp x29, x30, [sp, #-0x20]! at the entry, w1 = the new region.
+SET_ENTRIES = (0x36cf40, 0x36cf90, 0x36cfe0, 0x36d030)
+# The field object code's calls of the current region's getter, whose answer it compares with the objects' region.
+SET_CURRENT_CALLS = (0x379bb0, 0x37a0a0, 0x385848, 0x3863d0, 0x393ffc, 0x398f4c, 0x39b5ac, 0x39f0ac)
+SET_CURRENT_GETTER = 0x182214
+# The lookups that load and free a set, each at its load of a row's region id: the registers with the wanted id, the id
+# loaded and the base of the row's address.
+SET_LOAD = 0x36c774                       # ldr w15, [x15, #0x898] in main+0x36c6b0 (x19 = the manager): loads a set
+SET_LOOKUPS = {SET_LOAD: (8, 15, 10),
+               0x36d394: (10, 15, 9)}     # ldr w15, [x14] in main+0x36d320: frees one
+# main+0x36ca00 (w1 = a region -> its row in the table, or 0) as the field object code calls it, with an object's region
+# (+0x4c). Its other callers (the field's script, effects, sounds) keep the game's answer: an empty row of ours would
+# unload what "no row" leaves alone.
+SET_ROW_CALLS = (0x37db78, 0x3858c0, 0x386408)
+SET_ROW_GETTER = 0x36ca00
+SET_WORDS = {0x36cf40: 0xa9be7bfd, 0x36cf90: 0xa9be7bfd, 0x36cfe0: 0xa9be7bfd, 0x36d030: 0xa9be7bfd,
+             0x379bb0: 0x97f82199, 0x37a0a0: 0x97f8205d, 0x385848: 0x97f7f273, 0x3863d0: 0x97f7ef91,
+             0x393ffc: 0x97f7b886, 0x398f4c: 0x97f7a4b2, 0x39b5ac: 0x97f79b1a, 0x39f0ac: 0x97f78c5a,
+             SET_LOAD: 0xb94899ef, 0x36d394: 0xb94001cf, 0x37db78: 0x97ffbba2, 0x3858c0: 0x97ff9c50,
+             0x386408: 0x97ff997e}
+
+# The item info window's picture (the Collectopedia's detail pane, the item box): four places read the item row's UI2
+# (a row of the picture table, common.bdat A8F92B3C) through the table getter and then that row's index; the cell shown
+# is index - 1. A mod collectible with a picture of its own in the grown sheet (runtime/collect_sheets.c) has it in cell
+# row - 1: the UI2 read hands back a marker for it and the index read answers row without calling the getter
+# (region_collect_pane_ui2 / region_collect_pane_index). They sit here, not in recomp/mod_state.py with the other
+# collectible hooks, because this module is the one with call hooks; the region_ prefix is what makes the generator
+# include runtime/regions.h, where they are declared.
+COLLECT_GETTER = 0x3ddbcc   # the table getter these calls (and the Collectopedia zoneID reads below) go to
+PANE_UI2_CALLS = (0x549f08, 0x591764, 0x591f40, 0x5934c8)     # x0 = the item table, w2 = the item row
+PANE_INDEX_CALLS = (0x549f1c, 0x591778, 0x591f54, 0x5934dc)   # x0 = the picture table, w2 = the UI2 value
+PANE_WORDS = {0x549f08: 0x97fa4f31, 0x549f1c: 0x97fa4f2c, 0x591764: 0x97f9311a, 0x591778: 0x97f93115,
+              0x591f40: 0x97f92f23, 0x591f54: 0x97f92f1e, 0x5934c8: 0x97f929c1, 0x5934dc: 0x97f929bc}
+
+# The Enemy Index filter (runtime/regions.c "Enemy Index filter"): the screen is built from a list of records the
+# function main+0x5de3c4 picks by filter kind; the Enemy Index's list pointer is loaded at BOOK_LIST (ldr x22, [x22,
+# #0xfd0]) and runtime/regions.c hands back a copy with a "Region Found" checkbox per mod region. The matcher
+# main+0x61a010 (x21 = the book, w26 = the code, w23 = "a code of this section matched") sends codes past 0x8e to its
+# default case (BOOK_MATCH: mov w8, #0xffff), where a mod region's code is matched; at BOOK_ZONE (and w8, w0, #0xff:
+# the enemy's ZoneID, read for codes 0x74..0x79) a zone with its own checkbox stops counting as Other (0x79). The
+# checkbox's label is set by the BL at BOOK_LABEL (main+0x55f4b8: x0 = layout, x1 = node name, x2 = {message table,
+# id}; its word in BOOK_WORDS pins that target); for a mod region's id the region's name is set instead.
+BOOK_LIST = 0x5de45c
+BOOK_MATCH = 0x61a69c
+BOOK_ZONE = 0x61a340
+BOOK_LABEL = 0x5dcf04
+BOOK_WORDS = {BOOK_LIST: 0xf947ead6, BOOK_MATCH: 0x529fffe8, BOOK_ZONE: 0x12001c08, BOOK_LABEL: 0x97fe096d,
+              0x61a344: 0x7101e75f}   # cmp w26, #0x79 right after the zone
+
+# The Collectopedia (runtime/collect_regions.c, notes in its header): its page list is built from ITM_CollectList's
+# zoneID (main+0x78ef90, zones above 15 dropped, 16 at most), and every read of a zoneID column in the menu goes through
+# the table getter main+0x3ddbcc (COLLECT_GETTER). Those reads (the list build first) pass the value and the row through
+# region_collect_zone, which gives a mod region (24..255) a free page slot (8..12; the menu has room for 10 pages). The
+# menu's five page entries (name string, picture index; pushed by hand in main+0x78f8a0) and the banner list's five names
+# (main+0x5d0d50..0x5d1104) get one more each per mod region page after the game's.
+COLLECT_LIST = 0x78ef90          # the page list build: stp x29, x30, [sp, #-0x40]!
+COLLECT_LIST_ZONE = 0x78f02c     # its zoneID read
+COLLECT_ZONE_CALLS = (0x792004, 0x792104, 0x792308, 0x792628, 0x792838, 0x7929fc, 0x792c1c,
+                      0x792e14)   # the menu's other zoneID reads (cells, percents, rewards; x1 = the "zoneID" string)
+COLLECT_BY_CATEGORY = 0x7929fc     # the By Category view's (main+0x792960) group count and fill: the game's pages only
+COLLECT_CATEGORY_FILL = 0x792c1c
+COLLECT_ENTRIES = 0x78fcdc       # add x21, x19, #0xda0: right after the fifth page entry (x19 = the menu)
+COLLECT_NAMES = 0x5d1108         # ldr x8, [x20, #0xe8]: right after the banner list's fifth name (x20 = the list)
+COLLECT_WORDS = {COLLECT_LIST: 0xa9bc7bfd, COLLECT_ENTRIES: 0x91368275, COLLECT_NAMES: 0xf9407688,
+                 COLLECT_LIST_ZONE: 0x97f13ae8, 0x792004: 0x97f12ef2, 0x792104: 0x97f12eb2, 0x792308: 0x97f12e31,
+                 0x792628: 0x97f12d69, 0x792838: 0x97f12ce5, 0x7929fc: 0x97f12c74, 0x792c1c: 0x97f12bec,
+                 0x792e14: 0x97f12b6e}
+
 WORDS = {SITE: 0x94000393,  # bl +0xe4c
          LAYER_LIST_END: 0xf9076a68,
          0x7fd1cc: 0xa9434ff4,     # ldp x20, x19, [sp, #0x30]
@@ -223,7 +297,7 @@ WORDS = {SITE: 0x94000393,  # bl +0xe4c
          0x855f3c: 0xb94ac108,     # ldr w8, [x8, #0xac0]
          0x85686c: 0xaa1f03e8, 0x855fd0: 0xaa1f03e8,   # mov x8, xzr
          **INTEL_WORDS, **SHORTCUT_WORDS, **BP_WORDS, **SLOT_WORDS, **INIT_WORDS,
-         **LOOP_WORDS, **RW_WORDS, **MI_WORDS}
+         **LOOP_WORDS, **RW_WORDS, **MI_WORDS, **SET_WORDS, **BOOK_WORDS, **PANE_WORDS, **COLLECT_WORDS}
 
 
 def verified(mod):
@@ -249,6 +323,8 @@ def entry(mod, address):
         return 'if (region_probe_reveal(c)) return;'
     if address - mod.base == FIELD_TEST:
         return 'if (region_field_test(c)) return;'
+    if address - mod.base in SET_ENTRIES:
+        return 'region_sets_ready(c); region_set_enter(c);'
     if address - mod.base == SEG_CREATE:
         return 'region_seg_create(c);'
     if address - mod.base == SEG_RATES:
@@ -265,6 +341,8 @@ def entry(mod, address):
         return 'if (region_intel_row(c)) return;'
     if address - mod.base == INTEL_DTOR:
         return 'region_intel_free(c);'
+    if address - mod.base == COLLECT_LIST:
+        return 'region_collect_list_begin();'
     builder = FIELD_LAYERS.get(address - mod.base)
     return f'region_field_layers(c, {mod.base + builder:#x}ull);' if builder else None
 
@@ -282,8 +360,21 @@ def after(mod, address):
         return f'(void)(fsub64(&F, c->x[{counter}], region_slot_end()));'
     if (post := LOOP_POSTS.get(off)):
         return f'ST32(c->sp + {post[1]:#x}, (uint32_t)region_loop_value(c->x[{post[0]}]));'
+    if (site := SET_LOOKUPS.get(off)):
+        want, got, base = site
+        row = 'region_set_load(c->x[19], ' if off == SET_LOAD else 'region_set_row('
+        return (f'c->x[{got}] = region_set_id(c->x[{want}], c->x[{got}]); '
+                f'c->x[{base}] = {row}c->x[{want}], c->x[{base}]);')
     if off == SEG_SIZE:
         return 'c->x[0] = region_mgr_size(c->x[0]);'
+    if off == MI_TREE:
+        return 'region_mi_missions(c->x[1]);'
+    if off == BOOK_LIST:
+        return 'c->x[22] = region_book_list(c, c->sp, c->x[22]);'
+    if off == BOOK_MATCH:
+        return 'c->x[23] = region_book_match(c, c->sp, c->x[21], c->x[26], c->x[23]);'
+    if off == BOOK_ZONE:
+        return 'c->x[8] = region_book_other_zone(c->x[26], c->x[8]);'
     if off == RW_ALLOC_SIZE:
         return 'c->x[0] = region_rw_size(c->x[0]);'
     if off == RW_ZONE:
@@ -342,6 +433,10 @@ def after(mod, address):
         return f'c->x[8] = region_reward_region(c->x[{reg}], c->x[8]);'
     if address - mod.base == LAYER_LIST_END:
         return 'region_layer_entries(c->x[19], c->x[0]);'
+    if address - mod.base == COLLECT_ENTRIES:
+        return 'region_collect_entries(c, c->x[19]);'
+    if address - mod.base == COLLECT_NAMES:
+        return 'region_collect_names(c, c->x[20]);'
     if address - mod.base != MINIMAP_LOAD:
         return None
     return 'c->x[13] = region_minimap_case(c->x[9], c->x[13]);'
@@ -349,8 +444,30 @@ def after(mod, address):
 
 def call(mod, address, target):
     """C for the BL at address (to target), or None to emit the plain call."""
+    if address - mod.base == COLLECT_LIST_ZONE or address - mod.base in COLLECT_ZONE_CALLS:
+        assert target == mod.base + COLLECT_GETTER
+        site = address - mod.base
+        listing = {COLLECT_LIST_ZONE: 1, COLLECT_BY_CATEGORY: 2, COLLECT_CATEGORY_FILL: 3}.get(site, 0)
+        # through c, not c->x[0] in this text: the register planner keeps x0 of some of these functions in a local and
+        # reloads it from c->x[0] right after the call, so the value must be in c->x[0] when the call returns. The
+        # getter's row argument (w2, the row id from 1) goes along: mod rows are told from the game's by it
+        return f'{{ uint64_t row_ = c->x[2]; f_{target:x}(c); region_collect_zone_call(c, {listing}, row_); }}'
     if address - mod.base in BP_FILL_CALLS:
         return f'{{ uint64_t panel_ = c->x[0]; f_{target:x}(c); region_bp_fill(c, panel_); }}'
+    if address - mod.base in SET_CURRENT_CALLS:
+        assert target == mod.base + SET_CURRENT_GETTER
+        return f'{{ f_{target:x}(c); region_set_current(c); }}'
+    if address - mod.base in SET_ROW_CALLS:
+        assert target == mod.base + SET_ROW_GETTER
+        return f'{{ uint64_t region_ = c->x[1]; f_{target:x}(c); region_set_found(c, region_); }}'
+    if address - mod.base in PANE_UI2_CALLS:
+        assert target == mod.base + COLLECT_GETTER
+        return f'{{ uint64_t tbl_ = c->x[0], row_ = c->x[2]; f_{target:x}(c); region_collect_pane_ui2(c, tbl_, row_); }}'
+    if address - mod.base in PANE_INDEX_CALLS:
+        assert target == mod.base + COLLECT_GETTER
+        return f'{{ if (!region_collect_pane_index(c)) f_{target:x}(c); }}'
+    if address - mod.base == BOOK_LABEL:
+        return f'{{ if (!region_book_label(c)) f_{target:x}(c); }}'
     if address - mod.base == RW_ALLOC_CALL:
         return f'{{ f_{target:x}(c); region_rw_alloced(c); }}'
     if address - mod.base == SHORTCUT_ALLOC_CALL:
@@ -368,7 +485,8 @@ def call(mod, address, target):
     return f'{{ uint64_t region_ = c->x[1]; f_{target:x}(c); region_hex_table(c, region_); }}'
 
 
-CALL_SITES = {SITE, *SEGMAP_SITES, *BP_FILL_CALLS, RW_ALLOC_CALL, SHORTCUT_ALLOC_CALL, INTEL_ALLOC_CALL, INTEL_FILL_CALL}
+CALL_SITES = {SITE, *SEGMAP_SITES, *BP_FILL_CALLS, BOOK_LABEL, RW_ALLOC_CALL, SHORTCUT_ALLOC_CALL, INTEL_ALLOC_CALL,
+              INTEL_FILL_CALL, *SET_CURRENT_CALLS, *SET_ROW_CALLS, *PANE_UI2_CALLS, *PANE_INDEX_CALLS}
 
 
 class _Offsets:

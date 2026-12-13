@@ -4,7 +4,10 @@
 //
 // Layout, under the mods folder of romfs_mods.c (XCX_MOD_DIR, else "mods" beside xcx.exe):
 //   <mod>/cheats/<build id>.txt   a mod's cheats for one build of main (the NSO header's module id, 16 hex digits)
-//   cheats-enabled.txt            "<mod>\t<cheat>" per switched-on cheat; the built-in ones use CHEATS_BUILTIN
+//   cheats-enabled.txt            "<mod>\t<cheat>" per switched-on cheat; the built-in ones use CHEATS_BUILTIN. A cheat
+//                                 on until the next start only ends in "\tsession" (SESSION_MARK): the first load of
+//                                 a run drops those lines, so the cheat starts off. Older builds read such a line as a
+//                                 name they don't have, so the cheat is off there too.
 //
 // A cheat that changes code cannot run here as it does on the console: the game's code was compiled to x86-64 at setup
 // and its ARM words never run again. The setup builds such cheats into the game instead (tools/cheats.py: each one a
@@ -32,6 +35,7 @@
 
 #define PERIOD_MS 83   // 12 passes a second, as Atmosphere runs cheats and as they are written for
 #define STATE_FILE "cheats-enabled.txt"
+#define SESSION_MARK "\tsession"
 #define PATH_CAP 4200
 
 // The port's own cheats, for the 2.0.0 update (build BUILTIN_BUILD): tools/data/cheats/<build>.txt, the community
@@ -57,7 +61,9 @@ typedef struct {
     uint64_t *addr;
     uint32_t *init, *shadow, *want, *any;   // want / any: nsets rows of nwords
     int *sets;
+    int miss_logged;   // code_store logged an instruction write that missed its word
     char key[9];   // the name hash, as the status file has it
+    int session;   // on until the next start only (cheats-enabled.txt's SESSION_MARK)
 } CodeCheat;
 
 // A combination set of tools/cheats.py (combine): two or more code cheats of one file that replace the same instruction,
@@ -86,8 +92,10 @@ static PlatMutex lock = PLAT_MUTEX_INIT;   // sources and the enabled flags, aga
 static Source *sources;
 static int nsources, other_builds, started;
 static char build_id[17];
-static char **state;   // the lines of cheats-enabled.txt
+static char **state;   // the lines of cheats-enabled.txt, without SESSION_MARK
+static unsigned char *state_session;   // per line: it had SESSION_MARK
 static int nstate;
+static int session_dropped;   // the first load of this run took out the lines with SESSION_MARK
 static uint64_t code_end;   // main's code and read-only data end here
 static _Atomic uint64_t keys;
 static _Atomic int allowed;   // XCX_CHEATS: off, no cheat runs and every patch set is off
@@ -123,11 +131,21 @@ static int state_find(const char *line) {
     return -1;
 }
 
-static void state_push(char *line) {
+static void state_push(char *line, int session) {
     char **grown = realloc(state, (size_t)(nstate + 1) * sizeof *grown);
     if (!grown) rt_fatal("cheats: out of memory");
     state = grown;
+    unsigned char *marks = realloc(state_session, (size_t)(nstate + 1));
+    if (!marks) rt_fatal("cheats: out of memory");
+    state_session = marks;
+    state_session[nstate] = (unsigned char)(session != 0);
     state[nstate++] = line;
+}
+
+static void state_drop(int at) {
+    free(state[at]);
+    state[at] = state[--nstate];
+    state_session[at] = state_session[nstate];
 }
 
 static void state_read(void) {
@@ -147,10 +165,20 @@ static void state_read(void) {
             if (!s) rt_fatal("cheats: out of memory");
             memcpy(s, text + i, b - i);
             s[b - i] = 0;
+            size_t len = b - i, mark = sizeof SESSION_MARK - 1;
+            // "<mod>\t<name>\tsession": a cheat named "session" ("<mod>\tsession") is a name, not a mark
+            int session = len > mark && !strcmp(s + len - mark, SESSION_MARK) && memchr(s, '\t', len - mark);
+            if (session) s[len - mark] = 0;
             // One line per cheat: state_set takes out one, so a second copy would switch the cheat on again at the next
-            // start. Builds that missed a first line behind a BOM added such a copy when the cheat was switched on.
-            if (state_find(s) >= 0) free(s);
-            else state_push(s);
+            // start. Builds that missed a first line behind a BOM added such a copy when the cheat was switched on. Of
+            // two copies, one without the mark keeps the cheat on for good.
+            int at = state_find(s);
+            if (at >= 0) {
+                if (!session) state_session[at] = 0;
+                free(s);
+            } else {
+                state_push(s, session);
+            }
         }
         i = e + 1;
     }
@@ -162,10 +190,10 @@ static void state_write(void) {
     if (!state_path(path, sizeof path)) return;
     plat_file_mkdir_p(romfs_mods_dir());   // the built-in cheats need no mods, so the folder may not exist yet
     size_t n = 0;
-    for (int i = 0; i < nstate; i++) n += strlen(state[i]) + 1;
+    for (int i = 0; i < nstate; i++) n += strlen(state[i]) + (state_session[i] ? sizeof SESSION_MARK - 1 : 0) + 1;
     char *text = malloc(n + 1), *p = text;
     if (!text) rt_fatal("cheats: out of memory");
-    for (int i = 0; i < nstate; i++) p += sprintf(p, "%s\n", state[i]);
+    for (int i = 0; i < nstate; i++) p += sprintf(p, "%s%s\n", state[i], state_session[i] ? SESSION_MARK : "");
     if (!plat_file_write_atomic(path, text, n)) rt_log("cheats: cannot write %s", path);
     free(text);
 }
@@ -174,15 +202,25 @@ static void state_set(const Source *src, int k, int on) {
     char *s = state_line(src, k);
     int at = state_find(s);
     if (on && at < 0) {
-        state_push(s);
+        state_push(s, 0);
     } else {
-        if (!on && at >= 0) {
-            free(state[at]);
-            state[at] = state[--nstate];
-        }
+        if (!on && at >= 0) state_drop(at);
         free(s);
     }
     state_write();
+}
+
+// The first load of a run: the cheats switched on until the next start only start off (their lines go). Later loads
+// (Reload cheats) keep what was switched on in this run, marks included.
+static void state_drop_session(void) {
+    if (session_dropped) return;
+    session_dropped = 1;
+    int n = 0;
+    for (int i = nstate - 1; i >= 0; i--)
+        if (state_session[i]) state_drop(i), n++;
+    if (!n) return;
+    state_write();
+    rt_log("cheats: %d cheat%s on until this start only, now off", n, n == 1 ? "" : "s");
 }
 
 // ---- the folder
@@ -460,16 +498,32 @@ static void apply_mixed(Source *s) {
 }
 
 // A mixed cheat's store to one of its words goes to its shadow; 8 bytes are two words.
-static int code_store(void *ctx, int cheat, uint64_t addr, uint64_t value, int n) {
-    const CodeCheat *cc = &((Source *)ctx)->code[cheat];
+//
+// A store whose site is one of the words but whose address is not had a register added that was not 0: most likely a
+// cheat that ran before it left that register set (#243: Max Funds left r0 set). The interpreter then writes the
+// instruction word elsewhere, and the code change never happens. Logged once per load, so a mod's cheat file with the
+// same mistake shows in the log instead of failing silently.
+static int code_store(void *ctx, int cheat, uint64_t addr, uint64_t site, uint64_t value, int n) {
+    Source *s = ctx;
+    CodeCheat *cc = &s->code[cheat];
     if (!cc->nwords || (n != 4 && n != 8)) return 0;
-    int took = 0;
+    int took = 0, missed = 0;
     for (int part = 0; part < n / 4; part++)
-        for (int w = 0; w < cc->nwords; w++)
+        for (int w = 0; w < cc->nwords; w++) {
             if (cc->addr[w] == addr + 4 * (uint64_t)part) {
                 cc->shadow[w] = (uint32_t)(value >> 32 * part);
                 took = 1;
+            } else if (site != addr && cc->addr[w] == site + 4 * (uint64_t)part) {
+                missed = 1;
             }
+        }
+    if (missed && !took && !cc->miss_logged) {
+        cc->miss_logged = 1;
+        rt_log("cheats: %s: %s: an instruction write for main+%#llx went to %#llx instead: its offset register held "
+               "%#llx, likely left set by a cheat that runs before it, so this code change does not happen",
+               s->name, s->cheats.cheats[cheat].name, (unsigned long long)(site - ldr_module(0)->base),
+               (unsigned long long)addr, (unsigned long long)(addr - site));
+    }
     return took;
 }
 
@@ -509,6 +563,12 @@ static void add_source(const char *name, const char *text, size_t n) {
         free(line);
     }
     match_status(s);
+    for (int k = 0; k < s->cheats.count; k++) {
+        char *line = state_line(s, k);
+        int at = state_find(line);
+        s->code[k].session = at >= 0 && state_session[at];
+        free(line);
+    }
     apply_sets(s);
     if (s->ncombos) rt_log("cheats: %s: %d combination sets for cheats that change the same instruction", s->name, s->ncombos);
 }
@@ -550,6 +610,7 @@ static int clash_off(int s, int k) {
             Cheat *c = &o->cheats.cheats[clashes[i].cheat[!side]];
             if (!c->enabled) continue;
             c->enabled = 0;
+            o->code[clashes[i].cheat[!side]].session = 0;
             state_set(o, clashes[i].cheat[!side], 0);
             apply_sets(o);
             rt_log("cheats: %s: %s off: it changes the same code as %s, and only one of them can act", o->name, c->name,
@@ -575,6 +636,7 @@ static void settle_clashes(void) {
         Cheat *l = &ls->cheats.cheats[p->cheat[1]];
         if (!w->enabled || !l->enabled) continue;
         l->enabled = 0;
+        ls->code[p->cheat[1]].session = 0;
         state_set(ls, p->cheat[1], 0);
         apply_sets(ls);
         rt_log("cheats: %s: %s off: it changes the same code as %s, which runs in its place, and only one of them can "
@@ -658,9 +720,12 @@ static void load_all(void) {
     nclashes = 0;
     for (int i = 0; i < nstate; i++) free(state[i]);
     free(state);
+    free(state_session);
     state = NULL;
+    state_session = NULL;
     nstate = 0;
     state_read();
+    state_drop_session();
     status_read();
     if (!strcmp(build_id, BUILTIN_BUILD)) add_source(CHEATS_BUILTIN, builtin_text, sizeof builtin_text);
     const char *dir = romfs_mods_dir();
@@ -790,10 +855,10 @@ static Cheat *cheat_at(int i, Source **owner) {
 CheatRow cheats_row(int i) {
     Source *s = NULL;
     Cheat *c = cheat_at(i, &s);
-    if (!c) return (CheatRow){"", "", 0, 0, CHEAT_MALFORMED, 0, 0, ""};
+    if (!c) return (CheatRow){"", "", 0, 0, CHEAT_MALFORMED, 0, 0, "", 0};
     const CodeCheat *cc = &s->code[c - s->cheats.cheats];
     return (CheatRow){s->name, c->name, c->enabled, c->master, c->state, c->refused, cc->buttons,
-                      cc->note ? cc->note : ""};
+                      cc->note ? cc->note : "", c->enabled && cc->session};
 }
 
 void cheats_set(int i, int on) {
@@ -802,12 +867,70 @@ void cheats_set(int i, int on) {
     Cheat *c = cheat_at(i, &s);
     if (c) {
         c->enabled = on != 0;
+        s->code[c - s->cheats.cheats].session = 0;   // switched on: for good until marked; off: no mark
         state_set(s, (int)(c - s->cheats.cheats), on);
         if (on) clash_off((int)(s - sources), (int)(c - s->cheats.cheats));   // before this cheat's set goes on
         apply_sets(s);
         rt_log("cheats: %s: %s %s", s->name, c->name, on ? "on" : "off");
     }
     plat_mutex_unlock(&lock);
+}
+
+void cheats_set_session(int i, int session) {
+    Source *s = NULL;
+    plat_mutex_lock(&lock);
+    Cheat *c = cheat_at(i, &s);
+    if (c && c->enabled) {
+        int k = (int)(c - s->cheats.cheats);
+        char *line = state_line(s, k);
+        int at = state_find(line);
+        free(line);
+        if (at >= 0) {
+            s->code[k].session = state_session[at] = (unsigned char)(session != 0);
+            state_write();
+            rt_log("cheats: %s: %s %s", s->name, c->name, session ? "on until the next start" : "kept on");
+        }
+    }
+    plat_mutex_unlock(&lock);
+}
+
+static int shown_on(const Cheat *c) {   // what the menu shows as On, and can switch off
+    return c->enabled && !c->master && (c->state == CHEAT_OK || c->state == CHEAT_PATCHED);
+}
+
+int cheats_on_count(void) {
+    if (!started) return 0;
+    int n = 0;
+    plat_mutex_lock(&lock);
+    for (int i = 0; i < nsources; i++)
+        for (int k = 0; k < sources[i].cheats.count; k++) n += shown_on(&sources[i].cheats.cheats[k]);
+    plat_mutex_unlock(&lock);
+    return n;
+}
+
+int cheats_all_off(void) {
+    if (!started) return 0;
+    int n = 0;
+    plat_mutex_lock(&lock);
+    for (int i = 0; i < nsources; i++) {
+        int changed = 0;
+        for (int k = 0; k < sources[i].cheats.count; k++) {
+            Cheat *c = &sources[i].cheats.cheats[k];
+            if (!shown_on(c)) continue;
+            c->enabled = 0;
+            sources[i].code[k].session = 0;
+            char *line = state_line(&sources[i], k);
+            int at = state_find(line);
+            free(line);
+            if (at >= 0) state_drop(at);
+            changed = 1, n++;
+        }
+        if (changed) apply_sets(&sources[i]);
+    }
+    if (n) state_write();
+    plat_mutex_unlock(&lock);
+    if (n) rt_log("cheats: all %d switched off", n);
+    return n;
 }
 
 static int by_place(const void *a, const void *b) {   // two {source, cheat} pairs, in list order

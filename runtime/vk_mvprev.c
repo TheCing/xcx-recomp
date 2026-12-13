@@ -27,7 +27,7 @@
 #include "host.h"
 #include "vk.h"
 #include "vk_exec.h"
-#include "vk_dlss.h"
+#include "vk_upscale.h"
 
 #define CHECK 128u
 #define TABLE (1u << 14)
@@ -132,7 +132,7 @@ void vk_mvprev_draw(VkExec *ex) {
 }
 
 static void mvprev_draw_(VkExec *ex) {
-    if (!vk_dlss_scene_draw(ex)) return;
+    if (!vk_upscale_scene_draw(ex)) return;
     int check = P.bytes[0] != NULL;   // XCX_MVPREV_CHECK=1: the summary's checks (3.6 ms a frame)
     for (int index = 0; index < BANKS; index++) {
         if (!(P.mask >> index & 1)) continue;
@@ -183,7 +183,7 @@ void vk_mvprev_frame(void) {
             P.timed = rt_knob("MVOBJ_TIMES", "0");
         }
     }
-    int on = P.knob && vk_dlss_on();
+    int on = P.knob && vk_upscale_on();
     if (on != (P.on > 0)) {
         P.on = on ? 1 : -1;
         if (P.t[0]) memset(P.t[0], 0, TABLE * sizeof(Seen)), memset(P.t[1], 0, TABLE * sizeof(Seen));

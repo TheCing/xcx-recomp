@@ -62,8 +62,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14.9"
-      # The installer's packages (as the release bundles them) and the ones the CPU, spin-wait and glyph tests use, at
-      # the versions tools/requirements.txt pins.
+      # The installer's packages (as the release bundles them) and the ones the CPU, spin-wait, glyph and Collectopedia
+      # picture tests use, at the versions tools/requirements.txt pins.
       - run: python -m pip install -r tools/requirements-installer.txt capstone==5.0.9 unicorn==2.1.4 pillow==12.3.0
       # A core update (pacman, bash, msys2-runtime) makes the first -Syu close MSYS2 before it installs anything, so
       # update twice, then install.

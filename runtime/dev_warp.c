@@ -35,10 +35,8 @@
 // functions run on the game thread. Afterwards the thread reads the player's position back until it settles and logs
 // it with its distance from the target.
 //
-// The player: the party's slot 0 at [main+0x1d55110] (0x14 bytes a slot; the actor handle at +0x10, or +0xc when
-// +0x16 is set), its handle resolved through the actor table at [main+0x1d55130] (index = handle >> 19, 0x18 bytes an
-// entry from +0x10: the actor, then the serial, handle & 0x7ffff, at +0x10 of the entry), as main+0x1a2dc does; the
-// position is at +0x50 of the actor and the way it faces at +0x64, the yaw in radians (measured in game, not traced).
+// The player: battle_actor_leader (battle_actors.c), the leader on foot or the Skell they pilot; the position is at
+// +0x50 of the actor and the way it faces at +0x64, the yaw in radians (measured in game, not traced).
 // The zone is +0xac of [[main+0x1d55148]] (getZone, main+0x3ed2d0).
 #include <math.h>
 #include <stdint.h>
@@ -46,9 +44,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "battle_actors.h"
 #include "dev_warp.h"
 #include "host.h"
 #include "platform/platform.h"
+#include "test_hooks.h"
 
 extern const char rt_game_name[];
 
@@ -63,8 +63,6 @@ extern const char rt_game_name[];
 #define S_SKIP_TRAVEL (MAIN + 0x17de0c8)  // "SkipTravel_id"
 #define CELL_U16 2
 #define REQUEST_SIZE 0x48
-#define PARTY_GOT 0x1d55110u
-#define ACTORS_GOT 0x1d55130u
 #define ZONE_GOT 0x1d55148u
 #define STORE_PTR 0x1F94DF8u     // [[[main + this] + 8]]: the flag store (runtime/dev_state.c)
 #define STORE_SIZE 0x7800u
@@ -89,6 +87,7 @@ static volatile int setting_on;  // XCX_DEV_WARP's thread runs: requests are ref
 enum { GO_SETTING = 1, GO_CLAIM = 2, GO_REQUEST = 4, GO_BUSY = 8 };
 static volatile int go;
 static volatile int last_move;   // DEV_WARP_* of the last request's move, 0 until the frame hook made it
+static volatile int held;        // dev_warp_hold: the dev grant's ride, scene or title card is under way
 static struct { int mode; uint32_t zone, skip; float target[3], rot; } req;   // a request's move (written under GO_CLAIM)
 
 static int available(void) { return !strcmp(rt_game_name, "2.0.0"); }
@@ -100,29 +99,14 @@ static uint64_t rd64(uint64_t a) {
     return rd(a, &v, 8) ? v : 0;
 }
 
-// The player's actor, or 0 when there is none (title screen, load): the party's driven handle (the leader's own on
-// foot, +0xc; the Skell they pilot, +0x10) looked up in the game's handle table, as the game's own lookups do: a
-// handle with bit 31 set (a Skell) takes 12 index bits and the table's second block, 0x1a028 bytes in.
-static uint64_t player(void) {
-    uint64_t party = rd64(MAIN + PARTY_GOT), actors = rd64(MAIN + ACTORS_GOT);
-    uint8_t alt = 0;
-    uint32_t h = 0, serial = 0;
-    if (!party || !actors || !rd(party + 0x16, &alt, 1) || !rd(party + (alt ? 0xc : 0x10), &h, 4)) return 0;
-    if (!(h & 0x7ffff)) return 0;
-    uint64_t e = h & 0x80000000u ? actors + 0x1a028 + (uint64_t)((h >> 19) & 0xfff) * 0x18
-                                 : actors + (uint64_t)(h >> 19) * 0x18;
-    if (!rd(e + 0x20, &serial, 4) || serial != (h & 0x7ffff)) return 0;
-    return rd64(e + 0x10);
-}
-
 static int player_pos(float p[3]) {
-    uint64_t a = player();
+    uint64_t a = battle_actor_leader();
     return a && rd(a + 0x50, p, 12) && isfinite(p[0]) && isfinite(p[1]) && isfinite(p[2]);
 }
 
 // The way the leader faces, degrees (0 is +z, 90 is +x).
 static int facing(float *deg) {
-    uint64_t a = player();
+    uint64_t a = battle_actor_leader();
     float yaw;
     if (!a || !rd(a + 0x64, &yaw, 4) || !isfinite(yaw)) return 0;
     *deg = yaw * 57.29578f;
@@ -216,7 +200,9 @@ static int warp_position(Cpu *c, uint32_t z, const float to[3], int any_zone, fl
 }
 
 // Entry hook of the game's frame update. Everything the game's functions may change is put back for the update.
+// The dev grant (dev_grant.c, a test hook) runs its calls from here too.
 void rt_dev_warp_frame(Cpu *c) {
+    if (TEST_HOOKS_ON()) dev_grant_frame(c);
     int g = __atomic_load_n(&go, __ATOMIC_ACQUIRE), want = GO_REQUEST;
     if (!(g & GO_SETTING) &&
         !(g == GO_REQUEST && __atomic_compare_exchange_n(&go, &want, GO_BUSY, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)))
@@ -338,8 +324,14 @@ static int request(int m, uint32_t z, uint32_t skip, const float p[3], float rot
         return 0;
     }
     int free_slot = 0;
-    if (!__atomic_compare_exchange_n(&go, &free_slot, GO_CLAIM, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+    if (!__atomic_compare_exchange_n(&go, &free_slot, GO_CLAIM, 0, __ATOMIC_SEQ_CST, __ATOMIC_ACQUIRE)) {
         rt_log("dev_warp: another warp is waiting, refused");
+        return 0;
+    }
+    // claim, then look at the hold; dev_warp_hold sets the hold, then looks at the claim: one of the two sees the other
+    if (__atomic_load_n(&held, __ATOMIC_SEQ_CST)) {
+        __atomic_store_n(&go, 0, __ATOMIC_RELEASE);
+        rt_log("dev_warp: another move of the party (the dev grant's ride, scene or title card) is under way, refused");
         return 0;
     }
     req.mode = m, req.zone = z, req.skip = skip, req.rot = rot;
@@ -363,7 +355,21 @@ int dev_warp_request(uint32_t z, const float p[3], float rot) {
 
 int dev_warp_request_skip(uint32_t skip) { return skip && skip <= 0xFFFF && request(MODE_SKIP, 0, skip, NULL, 0.0f); }
 
-int dev_warp_pending(void) { return (__atomic_load_n(&go, __ATOMIC_ACQUIRE) & (GO_CLAIM | GO_REQUEST | GO_BUSY)) != 0; }
+static int move_waiting(void) { return (__atomic_load_n(&go, __ATOMIC_SEQ_CST) & (GO_CLAIM | GO_REQUEST | GO_BUSY)) != 0; }
+
+int dev_warp_pending(void) { return move_waiting() || __atomic_load_n(&held, __ATOMIC_ACQUIRE); }
+
+int dev_warp_hold(void) {
+    if (setting_on) return -1;
+    __atomic_store_n(&held, 1, __ATOMIC_SEQ_CST);
+    if (!move_waiting()) return 1;
+    __atomic_store_n(&held, 0, __ATOMIC_RELEASE);
+    return 0;
+}
+
+void dev_warp_release(void) { __atomic_store_n(&held, 0, __ATOMIC_RELEASE); }
+
+int dev_warp_held(void) { return __atomic_load_n(&held, __ATOMIC_ACQUIRE); }
 
 int dev_warp_cancel(void) {
     int waiting = GO_REQUEST;

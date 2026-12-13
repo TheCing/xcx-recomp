@@ -18,6 +18,20 @@
 //   scenario=<n>                 the story's progress (16-bit value 1)
 //   flag:<bits>:<index>=<value>  bits 1, 2, 4, 8, 16 or 32; a mission's state is flag:2:<its index>
 //   accept=<mission id>          adds the mission (FLD_questlist row) to the accepted list unless it is there
+//   unaccept=<mission id>        takes the mission out of the accepted list (a finished mission left in it is
+//                                finished again by the game when its state goes back to taken)
+//   accepted=clear               empties the accepted list; accept= lines after it refill it in their order
+//                                (the three accepted list lines: the 2.0.0 game only, as the list's address is
+//                                that build's)
+//   data:zero:<hex offset>:<hex length>   zeroes that range of the game data object (below GAME_DATA_SIZE; the 2.0.0
+//                                game only), such as a list the file then writes again
+//   data:<hex offset>:u8|u16|u32=<value>   writes a field of the game data object (main+0x1DC1408, flag_store.h
+//                                GAME_DATA) itself, at that offset (below GAME_DATA_SIZE, a multiple of the width),
+//                                such as a character's level or a count the store does not hold; the value decimal
+//                                or 0x hex. data:<hex offset>:u8|=<value> (also u16|=, u32|=) sets those bits and
+//                                keeps the others. A plain write of memory: what reads the field later sees it,
+//                                nothing is told it changed. The 2.0.0 game only: on another build they are left
+//                                out (logged), as the object's address is that build's
 // xcx-db's tools/state_for.py writes such a file for a mission step, with each mission's index looked up.
 //
 // When: each time a save loads, once the store is quiet again, before the field reads it. A thread compares the store
@@ -40,16 +54,23 @@
 #include "host.h"
 #include "platform/platform.h"
 
+extern const char rt_game_name[];
+
 #define POLL_MS 20
 #define QUIET_LOOKS 2          // looks without a load before the file is applied
 #define TRACE_MAX 32
-#define MAX_SETTINGS (0x2000 + ACCEPTED_MAX + 16)   // every 2-bit value and a full accepted list (tools/state_log.py)
-#define DUMP_SIZE 0xB0000u
+#define MAX_SETTINGS 16384  // room for a whole save's state as its non-zero values: a save sets far fewer than the
+                            // store's 8192 2-bit and 8192 4-bit values (tools/state_log.py reads this number)
+#define DATA_ZERO 99u      // Setting.bits for data:zero: index = the offset, value = the length
+#define DUMP_SIZE GAME_DATA_SIZE
 #define DUMP_MS 10000
 #define QUEST_MANAGER 0x1DFC440u   // main + this: the quest manager's pointer (main+0xd4020 reads it)
 #define QM_SIZE 0x10000u
 
-typedef struct { uint32_t bits, index, value; } Setting;   // bits 0: accept mission <value>
+#define DATA_BITS 100u   // Setting.bits for a data: line: this plus the width in bytes (plus DATA_OR for |=); index =
+#define DATA_OR 10u      // the offset
+
+typedef struct { uint32_t bits, index, value; } Setting;   // bits 0: accept mission <value>; above DATA_BITS: data:
 typedef struct { uint32_t bits, off, count; } Region;
 
 static const Region regions[] = FLAG_REGIONS;
@@ -78,6 +99,17 @@ static uint32_t field_get(uint32_t word, uint32_t bits, uint32_t shift) {
     return bits == 32 ? word : (word >> shift) & ((1u << bits) - 1);
 }
 
+static int hex_digit(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+
+// A data: line's value: decimal, or hex after 0x; no sign. 0 when there is none.
+static int value_of(const char *s, uint64_t *v, char **end) {
+    int hex = s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
+    if (hex ? !hex_digit(s[2]) || (s[2] == '0' && (s[3] == 'x' || s[3] == 'X')) : !(s[0] >= '0' && s[0] <= '9'))
+        return 0;
+    *v = strtoull(hex ? s + 2 : s, end, hex ? 16 : 10);
+    return 1;
+}
+
 static int parse(const char *path) {
     uint64_t size = 0;
     uint8_t *text = plat_file_read(path, &size);
@@ -103,8 +135,68 @@ static int parse(const char *path) {
         char *end = NULL;
         if (!strncmp(p, "scenario=", 9)) {
             st = (Setting){16, 1, (uint32_t)strtoul(p + 9, &end, 0)};
+        } else if ((!strncmp(p, "accept=", 7) || !strcmp(p, "accepted=clear") || !strncmp(p, "unaccept=", 9)) &&
+                   strcmp(rt_game_name, "2.0.0")) {
+            rt_log("dev_state: %s:%d: accepted list lines need the 2.0.0 game, left out: %s", path, line_no, p);
+            bad++;
+            continue;
         } else if (!strncmp(p, "accept=", 7)) {
             st = (Setting){0, 0, (uint32_t)strtoul(p + 7, &end, 0)};
+        } else if (!strcmp(p, "accepted=clear")) {
+            st = (Setting){0, 2, 1};
+            end = p + strlen(p);
+        } else if (!strncmp(p, "unaccept=", 9)) {
+            st = (Setting){0, 1, (uint32_t)strtoul(p + 9, &end, 0)};
+        } else if (!strncmp(p, "data:zero:", 10)) {   // data:zero:<hex offset>:<hex length>
+            if (strcmp(rt_game_name, "2.0.0")) {
+                rt_log("dev_state: %s:%d: data lines need the 2.0.0 game, left out: %s", path, line_no, p);
+                bad++;
+                continue;
+            }
+            char *t = NULL;
+            uint64_t off = hex_digit(p[10]) ? strtoull(p + 10, &t, 16) : ~0ull, len = 0;
+            end = NULL;
+            if (t && *t == ':' && hex_digit(t[1])) len = strtoull(t + 1, &end, 16);
+            if (end && !*end && len && off < DUMP_SIZE && len <= DUMP_SIZE - off) {
+                if (nsettings == MAX_SETTINGS) {
+                    rt_log("dev_state: %s: more than %d settings, the rest are left out", path, MAX_SETTINGS);
+                    break;
+                }
+                settings[nsettings++] = (Setting){DATA_ZERO, (uint32_t)off, (uint32_t)len};
+                continue;
+            }
+            end = NULL;
+        } else if (!strncmp(p, "data:", 5)) {   // data:<hex offset>:<type>[|]=<value>
+            if (strcmp(rt_game_name, "2.0.0")) {
+                rt_log("dev_state: %s:%d: data lines need the 2.0.0 game, left out: %s", path, line_no, p);
+                bad++;
+                continue;
+            }
+            char *t = NULL;
+            uint64_t off = hex_digit(p[5]) ? strtoull(p + 5, &t, 16) : ~0ull;
+            uint32_t w = 0, ored = 0;
+            end = NULL;
+            if (t && *t == ':') {
+                t++;
+                w = !strncmp(t, "u8", 2) ? 1 : !strncmp(t, "u16", 3) ? 2 : !strncmp(t, "u32", 3) ? 4 : 0;
+                char *eq = w ? t + (w == 1 ? 2 : 3) : NULL;
+                if (eq && eq[0] == '|' && eq[1] == '=') ored = 1, eq++;
+                uint64_t v = 0;
+                if (eq && *eq == '=' && value_of(eq + 1, &v, &end)) {
+                    if ((w < 4 && v >> (w * 8)) || v >> 32 || off >= DUMP_SIZE || DUMP_SIZE - off < w || off % w)
+                        end = NULL;
+                    else st = (Setting){DATA_BITS + (ored ? DATA_OR : 0) + w, (uint32_t)off, (uint32_t)v};
+                }
+            }
+            if (end && !*end) {
+                if (nsettings == MAX_SETTINGS) {
+                    rt_log("dev_state: %s: more than %d settings, the rest are left out", path, MAX_SETTINGS);
+                    break;
+                }
+                settings[nsettings++] = st;
+                continue;
+            }
+            end = NULL;
         } else if (!strncmp(p, "flag:", 5)) {
             st.bits = (uint32_t)strtoul(p + 5, &end, 0);
             if (*end == ':') st.index = (uint32_t)strtoul(end + 1, &end, 0);
@@ -137,11 +229,44 @@ static uint64_t store_address(uint64_t main_base) {
     return plat_mem_readable(p, STORE_SIZE) ? p : 0;
 }
 
+// One flag store value (bits 1, 2, 4, 8, 16 or 32 at index), for the test plan's until / press / skipif conditions
+// (ui/menu.cpp plan_term), read as the game holds it now. 1 when read; the 2.0.0 game only, as the store's address is
+// that build's.
+int dev_state_flag(uint32_t bits, uint32_t index, uint32_t *out) {
+    const Region *r = region_of(bits);
+    if (!r || index >= r->count || strcmp(rt_game_name, "2.0.0")) return 0;
+    uint64_t store = store_address(ldr_module(0)->base);
+    if (!store) return 0;
+    uint32_t bit = index * bits, word;
+    if (!plat_mem_read(store + r->off + (bit / 32) * 4u, &word, 4)) return 0;
+    *out = field_get(word, bits, bit % 32);
+    return 1;
+}
+
+int dev_state_flag_ok(uint32_t bits, uint32_t index, uint32_t value) {
+    const Region *r = region_of(bits);
+    return r && index < r->count && (bits == 32 || !(value >> bits));
+}
+
+// The game's event state (main+0x1fefaf4, as frame_rate.c xcx_cutscene reads it): 0 in normal play, 2 or more while a
+// cutscene plays, and 1 while a field talk is open (seen on 2.0.0 in automated runs that talk to NPCs; other screens,
+// such as shops, were not checked). 1 when read; the 2.0.0 game only.
+int dev_state_event(uint32_t *out) {
+    return !strcmp(rt_game_name, "2.0.0") && plat_mem_read(ldr_module(0)->base + 0x1fefaf4, out, 4);
+}
+
 // The store's word can be written: read-write, or frozen (read-write to the game; memory.c thaws it on the write).
 static int writable(uint64_t addr) {
     uint64_t end;
     int st = plat_mem_state(addr & ~0xFFFull, (addr & ~0xFFFull) + 0x1000, &end);
     return st == PLAT_PROT_RW || (st == PLAT_PROT_READ && mem_frozen(addr & ~0xFFFull));
+}
+
+// Every page of [addr, addr + len) can be written, so a list or range is checked whole before its first write.
+static int writable_range(uint64_t addr, uint64_t len) {
+    for (uint64_t a = addr & ~0xFFFull; a < addr + len; a += 0x1000)
+        if (!writable(a)) return 0;
+    return len > 0;
 }
 
 // accept=<id>: the mission joins the game data object's accepted list (the mission log's), as accepting it would.
@@ -164,6 +289,44 @@ static int accept(uint64_t data, uint32_t id) {
     return 1;
 }
 
+// unaccept=: the mission log's accepted list without <id>. A finished mission left in it is finished again by the game
+// when its state goes back to taken, so a state inside a mission the save already finished takes it out first.
+static int unaccept(uint64_t data, uint32_t id) {
+    uint32_t count = 0;
+    uint16_t ids[ACCEPTED_MAX];
+    if (!data || !plat_mem_read(data + ACCEPTED_COUNT, &count, 4) || count > ACCEPTED_MAX ||
+        !plat_mem_read(data + ACCEPTED, ids, sizeof ids))
+        return rt_log("dev_state: unaccept %u: the accepted list cannot be read", id), 0;
+    uint32_t n = 0;
+    for (uint32_t k = 0; k < count; k++)
+        if (ids[k] != id) ids[n++] = ids[k];
+    if (n == count) return rt_log("dev_state: unaccept %u: not in the accepted list", id), 0;
+    if (!writable_range(data + ACCEPTED, count * 2u) || !writable(data + ACCEPTED_COUNT))
+        return rt_log("dev_state: unaccept %u: the accepted list cannot be written", id), 0;
+    for (uint32_t k = 0; k < count; k++) {
+        __atomic_store_n((uint16_t *)(uintptr_t)(data + ACCEPTED + k * 2u), k < n ? ids[k] : (uint16_t)0,
+                         __ATOMIC_SEQ_CST);
+    }
+    __atomic_store_n((uint32_t *)(uintptr_t)(data + ACCEPTED_COUNT), n, __ATOMIC_SEQ_CST);
+    rt_log("dev_state: unaccept %u: taken out of the accepted list (%u entries)", id, n);
+    return 1;
+}
+
+// accepted=clear: the accepted list emptied, so the accept= lines after it rebuild it in their own order
+static int clear_accepted(uint64_t data) {
+    uint32_t count = 0;
+    if (!data || !plat_mem_read(data + ACCEPTED_COUNT, &count, 4) || count > ACCEPTED_MAX)
+        return rt_log("dev_state: accepted=clear: the accepted list cannot be read"), 0;
+    if ((count && !writable_range(data + ACCEPTED, count * 2u)) || !writable(data + ACCEPTED_COUNT))
+        return rt_log("dev_state: accepted=clear: the accepted list cannot be written"), 0;
+    for (uint32_t k = 0; k < count; k++) {
+        __atomic_store_n((uint16_t *)(uintptr_t)(data + ACCEPTED + k * 2u), (uint16_t)0, __ATOMIC_SEQ_CST);
+    }
+    __atomic_store_n((uint32_t *)(uintptr_t)(data + ACCEPTED_COUNT), 0u, __ATOMIC_SEQ_CST);
+    rt_log("dev_state: accepted=clear: %u entries taken out", count);
+    return count > 0;
+}
+
 static void apply(uint64_t store) {
     int changed = 0;
     uint64_t data = 0;
@@ -171,7 +334,43 @@ static void apply(uint64_t store) {
     for (int i = 0; i < nsettings; i++) {
         const Setting *st = &settings[i];
         if (!st->bits) {
-            changed += accept(data, st->value);
+            changed += st->index == 2   ? clear_accepted(data)
+                       : st->index == 1 ? unaccept(data, st->value)
+                                        : accept(data, st->value);
+            continue;
+        }
+        if (st->bits == DATA_ZERO) {   // data:zero:<off>:<len>
+            uint64_t a = data + st->index;
+            if (!data || !writable_range(a, st->value)) {
+                rt_log("dev_state: data %#x..%#x cannot be zeroed", st->index, st->index + st->value);
+                continue;
+            }
+            uint32_t was = 0;
+            for (uint32_t k = 0; k < st->value; k++) was += ((const uint8_t *)(uintptr_t)a)[k] != 0;
+            memset((void *)(uintptr_t)a, 0, st->value);
+            if (was) changed++;
+            rt_log("dev_state: data %#x..%#x zeroed (%u bytes were set)", st->index, st->index + st->value, was);
+            continue;
+        }
+        if (st->bits > DATA_BITS) {   // data:<offset>:<type>[|]=<value>
+            uint32_t w = st->bits - DATA_BITS, was = 0, ored = w > DATA_OR;
+            if (ored) w -= DATA_OR;
+            uint64_t a = data + st->index;
+            if (!data || !plat_mem_read(a, &was, w) || !writable(a) || !writable(a + w - 1)) {
+                rt_log("dev_state: data %#x cannot be written", st->index);
+                continue;
+            }
+            // |= in one atomic step, so a bit the game sets meanwhile is kept, as the flag writes' compare-and-swap does
+            if (w == 1) was = ored ? __atomic_fetch_or((uint8_t *)(uintptr_t)a, (uint8_t)st->value, __ATOMIC_SEQ_CST)
+                                   : __atomic_exchange_n((uint8_t *)(uintptr_t)a, (uint8_t)st->value, __ATOMIC_SEQ_CST);
+            else if (w == 2)
+                was = ored ? __atomic_fetch_or((uint16_t *)(uintptr_t)a, (uint16_t)st->value, __ATOMIC_SEQ_CST)
+                           : __atomic_exchange_n((uint16_t *)(uintptr_t)a, (uint16_t)st->value, __ATOMIC_SEQ_CST);
+            else was = ored ? __atomic_fetch_or((uint32_t *)(uintptr_t)a, st->value, __ATOMIC_SEQ_CST)
+                            : __atomic_exchange_n((uint32_t *)(uintptr_t)a, st->value, __ATOMIC_SEQ_CST);
+            uint32_t v = ored ? was | st->value : st->value;
+            if (was != v) changed++;
+            rt_log("dev_state: data %#x (u%u) %u -> %u", st->index, w * 8, was, v);
             continue;
         }
         const Region *r = region_of(st->bits);

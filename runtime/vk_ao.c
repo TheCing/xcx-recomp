@@ -347,9 +347,9 @@ static void merge(VkExec *ex) {
     vk_ao_swap_image = t->image;
 }
 
-// Each pass begin (vk_exec.c vk_exec_pass_begin): the G-buffer, found as vk_dlss.c vk_dlss_pass and vk_bokeh.c
+// Each pass begin (vk_exec.c vk_exec_pass_begin): the G-buffer, found as vk_upscale.c vk_upscale_pass and vk_bokeh.c
 // vk_bokeh_pass find it (a change to one belongs in the others). The G-buffer pass gives the scene depth (five or more colour targets
-// with a 32-bit depth of the scene size, as vk_bokeh.c and vk_dlss.c find it).
+// with a 32-bit depth of the scene size, as vk_bokeh.c and vk_upscale.c find it).
 void vk_ao_pass(VkExec *ex) {
     if (!vk_ao_active()) return;
     if (K.ran && K.mode == MODE_STRONG && !K.merged) merge(ex);

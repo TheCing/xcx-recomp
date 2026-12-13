@@ -1,10 +1,10 @@
 #version 450
-// DLSS's bias mask for things that move on their own (vk_dlss.c mask_pass). XCX has no velocity buffer, and the motion
-// the per-object pass (vk_exec_draw.c, per-object motion) derives from the game's matrix palette is right for most draws
-// but wrong for some, whose palette slot held another object last frame: as vectors it blurred characters more than the
-// camera's motion did. Here it only marks where something moved: a pixel whose vector differs from the camera's by more
-// than the threshold gets mask 1 there and at the spot it came from (where the trail would be), so DLSS takes the
-// current frame's colour at both. With write_back the camera's vectors replace the per-object ones.
+// DLSS's bias mask for things that move on their own (vk_upscale.c mask_pass). XCX has no velocity buffer, and the
+// motion the per-object pass (vk_exec_draw.c, per-object motion) derives from the game's matrix palette is right for
+// most draws but wrong for some, whose palette slot held another object last frame: as vectors it blurred characters
+// more than the camera's motion did. Here it only marks where something moved: a pixel whose vector differs from the
+// camera's by more than the threshold gets mask 1 there and at the spot it came from (where the trail would be), so
+// DLSS takes the current frame's colour at both. With write_back the camera's vectors replace the per-object ones.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0, rg16f) uniform readonly image2D cam;   // the camera's vectors (dlss_mv.comp)
 layout(binding = 1, rg16f) uniform image2D mv;             // after the per-object pass

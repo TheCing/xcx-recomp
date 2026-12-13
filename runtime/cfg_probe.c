@@ -205,6 +205,9 @@ int probe_cfg(void) {
           "meta: the game's anisotropy is the live default");
     m = cfg_meta("PERF_OVERLAY");
     CHECK(m && EQ(m->def, "off") && EQ(m->values, "off|fps|full") && m->live, "meta: perf_overlay is live, off by default");
+    m = cfg_meta("PERF_OVERLAY_SCALE");
+    CHECK(m && EQ(m->def, "100") && EQ(m->values, "50..125") && m->live,
+          "meta: perf_overlay_scale is live, 100 percent by default");
     m = cfg_meta("VOICE_LANG");
     CHECK(m && EQ(m->def, "") && EQ(m->values, "ja|en") && m->live, "meta: voice_lang is automatic (unset) by default, ja|en, live");
     m = cfg_meta("DAY_LENGTH");   // day_length.c: 24 real minutes is the game's own day
@@ -215,6 +218,9 @@ int probe_cfg(void) {
     m = cfg_meta("DARK_NIGHTS");
     CHECK(m && EQ(m->def, "original") && EQ(m->values, "original|darker|darkest") && m->live,
           "meta: dark_nights is original by default, original|darker|darkest, live");
+    m = cfg_meta("BATTLE_RESULTS");   // battle_results.c
+    CHECK(m && EQ(m->def, "original") && EQ(m->values, "original|streamlined") && m->live,
+          "meta: battle_results is original by default, original|streamlined, live");
     // the display mode: the menu's Window, Borderless and Fullscreen; 0 and 1 of older files keep their meaning
     m = cfg_meta("FULLSCREEN");
     CHECK(m && EQ(m->def, "0") && EQ(m->values, "0|borderless|1") && m->live, "meta: fullscreen takes 0|borderless|1");

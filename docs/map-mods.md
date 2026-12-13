@@ -1,0 +1,423 @@
+# Map mods as pieces
+
+All of Mira is one map: `map/ma9990.wismhd` (a header of tables) indexes `map/ma9990.wismda` (about 960 MB of
+compressed chunks: terrain, prop groups, textures, lighting), and the enemy navmesh is the same kind of pair,
+`map/ma9990.winvhe` + `map/ma9990.winvda` (about 140 MB). A mod that changes the world (new land, moved props, a texture
+of its own, navmesh for new ground) changes some entries of those tables and brings the chunks they point at. New
+ground also needs collision: each region's `map/mapcoli/<name>.wihkar`, to which such a mod adds static bodies (and
+in which a mod that reshapes land changes the game's).
+
+As whole files, such a mod is a 1 GB data file, and two map mods can't be on together: each brings its own whole
+header, and the higher mod's whole collision file leaves the lower mod's ground without collision.
+
+With map pieces a mod ships only what it changed, keyed by table and entry, and the game puts the map together from
+its own files and every enabled mod's pieces **while it runs**. Nothing is built on disk, and map mods combine by
+mod priority. Unlike other game-file mods, turning one on or off, or changing the order, applies at the next start
+(the map is put together once per start; the Mods tab says when a restart is due).
+
+## What a map mod ships
+
+A folder in the mod's `romfs/`, so it installs like any game-file mod ([installer.md](installer.md)):
+
+```
+<mod>/romfs/map/ma9990.pieces/pieces.txt
+<mod>/romfs/map/ma9990.pieces/<the files pieces.txt names>
+```
+
+`pieces.txt` is lines of text (`#` starts a comment), written by `tools/map_pieces.py make`:
+
+| Line | Means |
+|---|---|
+| `xcx-map-pieces 1` | the first line: the format's version |
+| `made-from <hd> <size> <xxh64>` | the game header the pieces were made against; one for each header the mod changes |
+| `add <hd> <table> <name>` | a new entry, numbered after the game's (and after higher mods' new entries) |
+| `set <hd> <table> <entry> <at> <u8\|u16\|u32> <value> [<bias>]` | a field, `<at>` bytes into the entry; the value may be `@<table>:<entry>`, the number of an entry (plus a bias, 0 to 65535), but not of a navmesh cell |
+| `chunk <hd> <table> <entry> <at> <file> <size>` | the (offset, size) pair at `<at>` points at `<file>`, served after the game's data |
+| `fix <file> <at> <u16\|u32> <table> <entry> <recorded>` | inside `<file>` (an xbc1 chunk's unpacked bytes), the number of an entry, which the file holds as `<recorded>` |
+| `place wismhd group <entry> <prop> <x> <y> <z> <yaw> <scale> <base\|origin> [coli <name>]` | one of the game's own models (prop `<prop>` of prop group `<entry>`) drawn at a spot, turned and scaled, with its collision from the game's collision file `<name>` when given (see [Game models by reference](#game-models-by-reference)) |
+| `grow winvhe grid 0 <cols> <rows>` | navmesh grid 0 as big as this, so navmesh tiles can sit past the game's grid (see [Navmesh grid](#navmesh-grid)) |
+| `made-from mapcoli/<name> <size> <xxh64>` | the game's collision file `map/mapcoli/<name>.wihkar` the bodies were made against |
+| `bodies mapcoli/<name> <file> <size>` | the collision bodies the mod adds to that file, and the game bodies it changes (see [Collision](#collision)) |
+
+`<hd>` is `wismhd` (the map) or `winvhe` (the navmesh). `<entry>` is a decimal number, or `+<name>` for the mod's own
+added entries (names of letters, digits, `_`, `.` and `-`). A file is one plain file name in the pieces folder (no
+subfolders, `~`, device name such as `aux`, or name ending in a dot or space), found case-insensitively like every
+mod file, as `pieces.txt` itself is. A
+map chunk's `<size>` is its unpacked size, as its xbc1 header says; a navmesh tile's is its length.
+
+The tables, by the name the lines use:
+
+| Header | Table | Entry |
+|---|---|---|
+| wismhd | `terrain` | terrain sets (76 bytes; chunk at 52) |
+| wismhd | `group` | prop model groups (64 bytes: box, streaming distance at 48, chunk at 52, flags at 60) |
+| wismhd | `propvd`, `terrainvd` | prop and terrain vertex data (offset, size) |
+| wismhd | `texture`, `texture2`, `texture3` | the three global texture tables (mid chunk, mid size, full chunk, full size, flags); an `add` to `texture` adds the entry to all three; the third differs from the first two in a few entries |
+| wismhd | `placement` | prop placement chunks (offset, size) |
+| wismhd | `light` | lighting areas (56 bytes; chunk at 24) |
+| wismhd | `t10`, `t12`, `t25`, `t29`, `t36`, `t44`, `t46`, `t49` | tables whose contents are not known, named by the header words that hold their count |
+| winvhe | `tile` | navmesh tiles (16 bytes: 3, data offset, length, offset of the second part) |
+| winvhe | `grid`, `cells0`-`cells2` | the navmesh grids and their cells (u16, 1-based tile, 0 = no navmesh); grid 0 grows with a `grow` line |
+
+Every chunk pointer in the game's map header (16,101 of them) lies in one of these tables: each (offset, size) pair of
+the header was checked against the chunks of the data file.
+
+## Making one
+
+Edit a copy of the map with any tool that keeps the game's chunks where they are: append each new or changed chunk
+after the game's data and point the header entries at it (that is how the game's own map file grows, so the game
+reads it like any other). Then:
+
+```
+python tools/map_pieces.py make <mod>/romfs/map/ma9990.pieces --game <folder with the game's four map files>
+    [--map <edited .wismhd> <edited .wismda>] [--nav <edited .winvhe> <edited .winvda>] [--coli <edited .wihkar>]...
+python tools/map_pieces.py verify <the same arguments>
+```
+
+The edited data file may also be given as a folder of `chunk-<offset>.xbc1` / `.bin` files holding only what lies past
+the game's end. `make` compares every table entry with the game's and writes a line per change, a file per new chunk,
+and a `fix` line wherever a new chunk names an added entry by number: a prop group's texture list, its stream table's
+lists and its model -> vertex data list name textures and vertex data, its links to placement chunks name placement
+entries, and a terrain set's groups name terrain vertex data. It refuses an edit outside the known tables. `verify` puts
+the map together the way the game will and checks each entry and each chunk against the edited files; it prints the
+built headers' xxh64, which the game also logs. Each of `--map`, `--nav` and `--coli` is optional: a mod that only adds
+collision gives `--coli` alone. Close the game (or turn the mod off and restart) before running `make` into an installed
+mod: the game reads the map's pieces once per start, so a running game goes on with the old ones.
+
+`python tools/map_pieces.py combine --game <folder> <pieces folder>...` shows what several mods give together (top
+mod first): which entries each keeps and loses, which mods are left out and why, and the built files' xxh64.
+
+## Navmesh grid
+
+Enemies find their way, and a map jump (fast travel, a door's exit) finishes loading, only where a cell of a navmesh
+grid names a tile. Grid 0 is 81 x 81 cells of 300 m from (-12 km, -12 km), so land much past x or z = 12 km has no
+cells for its tiles. A mod with land there grows the grid east and south with `grow winvhe grid 0 <cols> <rows>` (up to
+255 x 255, our own cap, which keeps every cell's number under 0xffff; 210 columns reach x = 51 km) and puts its tiles in the new cells
+like any others.
+
+The built grid has the most columns and the most rows any used mod asks for (5 x 3 and 3 x 4 make 5 x 4). Its cell
+table is rebuilt at the header's end with each of the game's cells at its own column and row and the new cells empty,
+and the grid's size and far corner follow (the corner moves by a tile per added column or row). The grid entry's
+other table (the word at +48, not decoded) is left as it is. Grid 0's two long-range
+tables (listed per grid at header words 6/7; what the game uses them for is not traced) hold a value per cell as well:
+each is copied to the end with that array rebuilt the same way and the rest of the table as it is. In the game's grid a
+cell has a long-range entry exactly when it has a tile; the new cells have none, so a mod's tile there is a pairing
+the game's own data never has. A mod numbers its `cells0` entries `row * cols + col` in the grid its own `grow` line
+names, or in the game's 81 x 81 grid without one, so mods that ask for different sizes still name the same cells, and
+a cell two mods set belongs to the higher one.
+
+Grid 0's size, tile, corners and cell table belong to one mod, as an entry does: the top used mod that grows the grid
+or sets those fields (with `set` or `chunk` lines) has them, and the lower mods' lines over them are left out, line by
+line, with one line for each such mod in the log and the Mods tab; the rest of those mods stays. Under a mod that grows the grid,
+the lines that set those fields are left out (a mod that does both keeps its grow). Under a mod that sets them, a
+lower mod that grows the grid loses its grow line together with its `cells0` lines, which are numbered for a grid that isn't built;
+its tiles, ground and other files stay. A mod left out for another reason never decides it. A cell's number is never a value: a value or `fix` line naming a
+cell table (`@cells0:<n>`) leaves its mod out, grow or not.
+
+The cost: the header grows by the long-range tables' size (1.6 MB in the game's header) and 6 bytes per cell; at
+210 x 81 the grow alone makes it 3.4 MB instead of 1.7 MB (3.5 MB with a mod's 1685 tiles), built once at the start
+with the rest of the map.
+
+`make --nav` writes the `grow` line when the edited header's grid 0 is bigger than the game's. It accepts the edit only
+when grid 0's size, far corner and long-range tables are exactly the game's grown that way.
+A build that doesn't know the `grow` line leaves such a mod's pieces out (`unknown line "grow"` in the log and the
+Mods tab); its other files, a whole navmesh pair among them, load as before.
+
+## Game models by reference
+
+A `place` line puts one of the game's own models somewhere else on the map: a building, a crate, a lamp, a wall
+plate. The mod names the model by number (a prop of a prop group of the game's map header) and gives the spot; the
+model, its textures and its LODs come from the player's own game files at run time, so the mod ships none of them.
+A region mod builds its landmarks and outposts this way.
+
+```
+place wismhd group 2 80 -6250.0 -82.0 7630.0 0 1 base
+place wismhd group 2 18 -6262.0 -80.0 7616.0 90 1.5 base
+```
+
+- `<entry>`: the prop group (an entry of the `group` table, or `+<name>` for one the mod adds); `<prop>`: a prop of
+  that group's prop list. The prop needs an instance of its own in the group (the copy starts from the first one);
+  for a prop the group draws only through placement chunks, the line is left out with a line in the log naming the
+  mod and the line, and the mod's other lines stay.
+- `<x> <y> <z>`: the spot in meters (map coordinates). `<yaw>`: degrees about the vertical, turned from the way the
+  game's instance faces. `<scale>`: 0.01 to 100.
+- `base`: `<y>` is where the bottom of the model goes (its lowest corner, as turned and scaled); `origin`: `<y>` is
+  where the model's own origin goes.
+- Needs a `made-from wismhd` line, like any line that changes the map.
+
+`tools/map_pieces.py props --game <folder> [--group <n>]` lists, for each prop group, the props a `place` line can
+name, with their instance count, the first instance's spot (what a copy starts from) and its bounding radius. Keep the
+place lines in a text file of their own and pass it to `make --place <file>`: `make` writes `pieces.txt` anew each
+time, with those lines in it (and a `made-from wismhd` line when it has no `--map`). `combine` builds the sites as the
+game does and prints their lines.
+
+What the game builds at the start, for the used mods' `place` lines together: placements of one source group within
+3 km of a site's first placement (in x and z) form a site, and each site becomes one new group entry. Its chunk is
+the source group's chunk as the player's game has it, with only the site's copies as instances (each a copy of the
+source's first instance record, moved, turned and scaled), a render tree over them, and one stream box per source
+box that holds a source instance, moved to cover every copy of it. A stream box names the vertex data and textures
+the game streams in while the camera is inside it; each copy's box names only what the models of its placements use
+(every LOD), not the whole district the source box covers. The game hides some props until a story step, through a
+condition entry each instance names; a copy takes the source group's entry with the fewest conditions, the likeliest
+to hold where the group's other props show, and carries no script id of its own.
+
+The log and the Mods tab name each site: `<mods>: <n> models placed from group <g> at (<x>, <z>) as group <n>`, and
+the chunk built for it (size and xxh64, the same as `tools/map_pieces.py combine` builds). A place line that can't be
+made is left out on its own (`<mod>: pieces.txt line <n> left out: <why> (group <g>)`). A site none of whose lines
+can be made, whose source group's chunk isn't a prop group chunk this build reads, or that would pass the size limits
+below is left out with a line ending `group <n> draws nothing`: its entry points at a group with no instances, built
+once from a source group that reads and shared by every such site.
+
+A build that doesn't know the `place` line leaves such a mod's pieces out (`unknown line "place"` in the log and the
+Mods tab); its other files load as before.
+
+### Collision for placed models
+
+A placed model is only drawn: without more, the player walks through it. `coli <name>` at the end of a place line
+gives the copy the model's own collision, taken from the game's collision file `map/mapcoli/<name>.wihkar` (the
+region file that holds the source group's area: `ma01a_grd` for New LA's groups, for example), so the leader stands
+on a placed roof and can't walk through a placed wall:
+
+```
+place wismhd group 2 80 -6250.0 -82.0 7630.0 0 1 base coli ma01a_grd
+made-from mapcoli/ma01a_grd 7823360 cb0a8aae7d62aa96
+```
+
+- The mod names only the file. The game finds the model's collision itself: the collision file's shapes are
+  compounds of mesh instances, each sitting where one of the map's model instances sits, so the instances at the
+  source instance's spot (within 5 cm) are the model's. Where several props share a spot (a building and the sign
+  bolted to it), each instance goes to the prop whose bounds fit its box best. A prop with no collision of its own
+  there (a sign whose collision is part of the building's) is placed without, with a line in the log naming the mod,
+  the line and the prop.
+- Needs a `made-from mapcoli/<name>` line for that file, as `bodies` lines do: the matching is made against the game
+  version the mod was made for, and a game whose file differs leaves the placed models' collision out (the models are
+  still placed). `make --place` writes the line for each file the place lines name, from the `--game` folder.
+- Only for a game prop group (`<entry>` a number), not a group the mod adds.
+- Every kind of body the model's collision has follows the copy (ground, wall, and the two others the game's region
+  files hold, `lodNoDoll` and `lodNoInner`), each with the source body's collision filter.
+
+What the game builds: for each copy, one compound shape per body kind holding the matched mesh instances, moved into
+the copy's own space (turned and scaled, as the model is), and one body at the copy's spot turned by its yaw. Copies of
+one prop at one scale share their compounds; each mesh is copied once per mod. The bodies go into the sea-wide
+collision file `ma00a_grd`, right after the mod's own `bodies` line for that file (before lower mods' bodies), as if
+the mod had shipped them, so the rules of [Collision](#collision) and [Combining](#combining) hold for them.
+The log names what each mod got:
+`<mod>: collision for <n> placed models: <b> bodies (<c> compounds, <m> meshes copied, <k> KB) in mapcoli/ma00a_grd`.
+`tools/map_pieces.py props --game <folder> --coli <name>` adds to each prop the body kinds its collision has in that
+file, and `combine` builds the same bytes and prints the same lines.
+
+A build that knows the `place` line but not `coli` leaves such a mod's pieces out, with the place line's usage in the
+log and the Mods tab.
+
+## Collision
+
+A region's collision, `map/mapcoli/<name>.wihkar`, is a `1RAS` archive whose first entry is a Havok tagfile: the
+physics scene as a memory image (`DATA`), its objects (`ITEM`: type, offset, count) and the places that hold object
+numbers (`PTCH`). New ground is static bodies added to the scene's body array, each with its own shapes.
+
+`make --coli <edited .wihkar>` (the game's copy of the same file in the `--game` folder, as `<name>.wihkar`,
+`map__mapcoli__<name>.wihkar` or `mapcoli/<name>.wihkar`, in any case) finds the body array by its Havok type
+(`hknpPhysicsSystemData::ExtendedBodyCinfo`), then the bodies the edit adds and the game bodies it changes, and writes
+them as `bodies-<name>.bin` with its two lines. A changed game body's record is replaced as a whole at load (`make`
+ships only the bytes the mod changes, see below): moved or turned (its position and
+rotation), pointed at a new shape the mod brings, or moved out of the world to take that ground away. `make` accepts an
+edit only when building the file back from the game's copy and the bodies gives exactly the edited file; an edit of the
+game's own shapes (their triangles) can't be pieces, and `make` says so (ship that file whole).
+
+The game builds the collision file with the map, at the first read of any map or collision file: the body array grows by
+every used mod's bodies, top mod first, the game's data after it moves along (its objects and pointer fields follow),
+each mod's shapes go to the end, and each changed game body takes the record of the highest mod that changes it. Added
+bodies never clash, so two island mods on one collision file both keep their ground; a game body two mods change is the
+higher mod's, and the lower mod's change to it is left out (the log and the Mods tab say so).
+
+A bodies file: `XCXB`, then little-endian u32s: the version (2 or 3), the body array's item, its element size, the
+number of added bodies, of new items, of pointer fields, the shapes' size, and the number of changed game bodies
+(version 3: then the size of their runs); then the added body records, the changed game bodies' numbers and their
+changes, the new items (type | flags << 24, region 0 or 1,
+offset, count), the pointer fields (patch type, region, offset, item; bit 31 set for one of the file's own new items)
+and the shapes. Region 0 is the added records, 1 the shapes, 2 the changed game bodies' records. The body array holds at
+least one game body, the element size is a multiple of 16 (so the game's data after the array keeps its alignment) and
+every pointer field is 8-aligned inside its region. A file changes at most as many game bodies as the array holds,
+each once. A changed game body's pointer fields are the game's: a region 2
+field is one the game's patch lists hold, of the same patch type, and every other pointer field of the record names one
+of the game's objects. A changed game body's change is its whole record in version 2. In version 3, which `make`
+writes whenever a game body changes, it is only the bytes the mod changes: per changed body a u32 count of runs, then
+per run a u16 offset, a u16 length and the bytes, padded to 4. Runs are in order and inside the record. At load they
+are written over the player's own record of that body, so the mod ships its new position, rotation or shape and
+nothing of the game's record; region 2 offsets are offsets into those rebuilt records. A file with no changed game
+body stays version 2. A build that reads only version 2 leaves out the pieces of a mod with a version 3 file ("a newer
+bodies format"), and that mod's whole files still load. Type numbers (of the new items and
+pointer fields) are taken as written: `make` takes them from
+the edited file, whose type table must be the game's.
+
+### Collision written from fields
+
+A mod's new ground should carry only the mod's own numbers and triangles, so the tools write every Havok record from
+its fields instead of copying a game record and changing it:
+
+- `tools/havok_mesh.py`: `build(triangles, tag)` makes an `hknpMeshShape` (sections of up to 4 triangles, a bounding
+  tree per section and a 4-wide top tree) with its 160-byte header written field by field (type 7, dispatch 2, flags 4,
+  the shape key bits, no tag codec, a vertex scale of 512); `decode(data, offset)` reads one back.
+- `tools/havok_tag.py`: `body_record(shape, name, position, filter_info, rotation)` writes a static body
+  (`hknpBodyCinfo` plus the extended body's `attachedBody`) with every other field at "none" (no velocity, mass -1,
+  no motion properties, any body index); `add_bodies` adds one body per shape to a collision file, which `make` then
+  turns into a bodies file. The type and pointer numbers are looked up by name in the player's own file.
+
+A rule such as "no run of 8 bytes that also occurs in the game's file" can't judge Havok records. They are mostly
+format constants (mass -1.0, ids `0xffff`, `0x00ffffff` and `0x7fffffff`, a mesh's type and flags, scale 512.0), so a
+record written from scratch shares many such runs with every game file, and slot-order lists such as (0, 1, 2, 2, 3,
+4, ...) are common to any two meshes.
+
+`map_pieces.py provenance OUT --game GAME` checks instead what matters: that no field came from a game record. Each
+added body is decoded into the fields `body_record` sets and rebuilt from them; each mesh shape's header is rebuilt
+from its key bits and its array references. Equal bytes prove the record holds nothing else (no game body's material,
+quality, user data or other fields). A changed game body passes as version 3 runs, which hold only the mod's bytes;
+a version 2 file's whole game records fail (make it again). Shapes of any other type fail, since the writer makes
+mesh shapes only. What the check doesn't judge: the shapes' bytes other than the mesh headers (a mesh's triangles,
+sections and trees: the mod's own geometry) and the bytes of version 3 runs. `make` prints the same line for each collision file it writes, judged on the written
+file.
+
+## Combining
+
+- The mods are taken in priority order (the F1 Mods tab's Mod priority, `romfs-enabled.txt`, top line first).
+- An entry of the game's that two mods change belongs to the higher mod; the lower mod's lines for that entry are left
+  out. Both the log and the Mods tab say so.
+- Added entries never clash: each table's added entries are numbered after the game's, the top mod's first. When a
+  mod's numbers move because a higher mod added entries too, its chunks that hold them are served with the numbers
+  fixed (the chunk is unpacked, patched and stored again).
+- Added collision bodies never clash: every used mod's bodies are in, the top mod's first. A game body two mods change
+  is the higher mod's.
+- Only used mods decide: a mod left out for any reason is out before the mods below it are judged (its collision
+  file's body array, the file count and the size limits are judged by the used mods above each mod).
+- A mod's pieces, map and collision, are used whole or not at all. A bad line, a newer format, a missing `made-from`
+  or one for another game version, a file that is missing or doesn't match its line, an entry this game's header
+  doesn't have, an entry number too big for its field, bodies that don't fit the game's collision file, or pieces that
+  would pass a size limit (a 64 MB header, a 4 GB data file, a 256 MB collision file as built, 8 collision files in
+  all) leave that mod's pieces out, with a line in the log and the Mods tab, and the map is put together from the
+  others. The mod's other files (its data tables, a whole collision file) still load. Out of memory while the map or
+  a collision file is put together turns map pieces off for the run, so no mod is half in.
+- While a file is served from pieces, a mod's whole copy of it (`romfs/map/ma9990.wismhd`,
+  `romfs/map/mapcoli/<name>.wihkar` and so on) is not used, even from a mod higher in the priority list than every
+  mod with pieces: a whole header can't be combined with pieces. The Mods tab names it. A collision file no used mod adds
+  bodies to or changes (or places models with collision in: `ma00a_grd`) is not served from pieces, so a whole copy of
+  it loads as before; likewise the map pair
+  (`wismhd` and `wismda`) or the navmesh pair (`winvhe` and `winvda`) while no used mod changes it. Make whole files pieces with `tools/map_pieces.py make`. A mod can ship both its pieces
+  and whole files: a build without map pieces ignores the `ma9990.pieces` folder and uses the whole files, and this
+  build uses the pieces (the Mods tab says so, as a note, not a warning).
+- A file patch (`<path>.xpatch`, [file-patches.md](file-patches.md)) of a file served from pieces is not used either:
+  it is made against the game's copy, and the served file is built from that copy and every mod's pieces. The Mods tab
+  names it: as a note when the mod also ships its own pieces of that file (the patch is for builds without map pieces),
+  else as a warning; make the change pieces instead.
+- The region map (`zone/zone0001.atr`) is not a piece: mods paint their cells of it with paint files, and two or more
+  mods' whole copies are painted together ([region-paint.md](region-paint.md)), with the region numbers each mod was
+  handed out ([mod-ids.md](mod-ids.md)).
+- Pieces hold no region ids (a region's place on the map is its cells in the region map), so the numbers
+  [mod-ids.md](mod-ids.md) hands out leave pieces alone.
+
+## How it works
+
+At the first read of any of the four map files or a collision file, `runtime/map_overlay.c` reads the enabled mods'
+`pieces.txt`, takes the game's two headers (and each collision file a mod adds bodies to or changes) from its archive,
+builds each collision file in memory (see [Collision](#collision)), and builds both headers in memory: tables that grow
+are copied whole to the end of the header with their count and offset repointed. The data files are served as the game's
+own bytes (read in place from its archive) up to the game's end, then each mod chunk the kept lines name, 4 KB aligned,
+read from the mod's file or from memory when it was patched. Each mod's pieces folder is listed once to find its
+pieces, and each piece's size and date are read without opening it. Map chunks, chunks with fix lines and bodies files
+are opened and checked at start, as their bytes are looked at then; a navmesh tile is checked against its line by its
+size and opened after the build, by a thread of its own in the background, or at the game's first read of it if that
+comes first (on the game's loader thread). An opened file stays open for the run, in a way that still lets the mod be
+updated or removed meanwhile (the run goes on reading the files it opened). Without any enabled mod that has map pieces
+the game reads its own files (log line `map pieces: off`).
+
+The map is put together once per start: the game keeps header offsets, so pieces that change while it runs apply at
+the next start, and the Mods tab says so.
+
+## Cost
+
+- Start-up, once, at the first map or collision read (at the title): one look for a `ma9990.pieces` folder in each
+  enabled mod. With pieces: reading the archive's index and the two packed headers (about 2 MB in all), one listing
+  of each pieces folder and the size and date of each piece, the mods' `pieces.txt`, the first bytes of each map
+  chunk, and unpacking the chunks whose numbers are fixed. The time grows with the number of lines in the mods'
+  `pieces.txt` files, the number of pieces and the collision files built: 4 to 9 ms for a test area's map pieces alone
+  and about 30 ms with two collision files on a quiet PC, up to 315 ms while four games start at once; a mod with
+  1,685 navmesh tiles adds about 0.1 s, on a cold PC too (sizes are read without opening). Navmesh tiles are not
+  opened in the build: an open can take up to ~100 ms on a PC whose file filter has gone cold.
+- Navmesh tiles, after the build: one background thread opens each (well under a millisecond each on a warm PC: up
+  to ~13 s in all for a mod with over a thousand tiles on a cold one, while the title and the save load go on) and
+  logs how long it took. A tile the game reads before then is opened by the loader thread that asks; others asking for it wait for that
+  open.
+- Opens and reads: the game opens the map data file again for each streamed read. With map pieces on, each open
+  and close takes the overlay's handle lock, and each read takes it shared, then reads the game's bytes from the
+  archive as before, or a piece (a binary search over the pieces, then a read of the mod's file): well under a
+  microsecond beside the copy itself. Without map pieces, every other file's open pays one prefix compare.
+- The Mods tab, while it is open, once a second: the enabled-mods list, a look for each enabled mod's pieces folder
+  (a folder listing when its name isn't found as written), and one listing of each pieces folder for its pieces' sizes
+  and dates (about 3 ms for 1,686 pieces).
+- Collision: the game's copy of each collision file a mod adds bodies to or changes, read once and built with the
+  mods' bodies (the sea-wide file with two island mods: 5.6 MB); its reads are copies from memory.
+- Placed models, at the start: each source group's chunk read and unpacked once for its sites, and each site's chunk built (the
+  whole map pieces build took 35 ms with one 30-model site from a 10 MB group). In memory: each site's chunk, stored
+  unpacked as served (the source chunk with its shaders and models, about 10 MB for a New LA building group), at most
+  512 MB for all sites together, plus one group that draws nothing (a copy of a source chunk) when a site fails.
+- Placed models, per frame: the copies draw as the game's own instances do. A 30-model outpost of New LA props, measured
+  on a 1440p test PC at 60 fps with and without it in view: no change in frame rate, frame time or GPU time; the
+  render thread's recording of each frame +0.25 ms (2.43 to 2.68 ms); VRAM +7 MB. Where the source chunk's model
+  lists can't be read, a copy's stream boxes keep the source boxes' whole lists, and the copies stream as much as
+  the source's district does (hundreds of MB).
+- Placed models' collision, at the start: each named collision file read once (7.5 MB for New LA's), its instances
+  matched and the copies' shapes built into `ma00a_grd` (the 30-model outpost: 28 bodies, 20 compounds, 24 meshes,
+  118 KB): the whole map pieces build went from 38 to 44 ms on a quiet test PC. Per frame, with the outpost around the
+  leader at 1440p and 60 fps: no change in frame rate, frame time or GPU time.
+- Memory: the two headers (about 2.2 MB), the chunks whose numbers are fixed, the built collision files and the
+  sites' chunks.
+
+## Limits
+
+- Only the world map `ma9990` (Mira). Other maps are read as before.
+- `make` writes `fix` lines only for the numbers it knows inside chunks (prop groups and terrain sets, listed under
+  Making one). A chunk of another table that names an added entry by number keeps the number it was made with, which
+  is right only while no higher mod adds entries to that table.
+- Placed models' collision: only from the game's own collision files, for a game prop group, with the type table this
+  build reads (every region file has the same one); at most 4,096 mesh instances per copy and body kind, 2,048 bodies
+  and 64 MB of shapes per mod. A model whose collision is part of another prop's (a sign on a building)
+  is placed without; so is one whose collision sits
+  away from its own instance.
+- A placement turns about the vertical only (yaw) and scales evenly: a model the game tilts keeps its tilt, and none
+  can be tilted further.
+- `base` puts the model's lowest corner at one height: on a slope it floats on one side or sinks on the other.
+- What a condition entry tests is not traced: every entry of the game's groups has at least one condition, so a copy
+  may stay hidden at some points of the story (it showed at the point tested).
+- Only props with an instance of their own in their group can be placed (the copy starts from it); a line naming a
+  prop the group draws only through placement chunks is left out.
+- A site's chunk holds the source group's whole model and shader data, so each site costs its source group's chunk in
+  memory, however few models it places. At most 16 sites, all mods together: a mod whose placements would make more
+  is left out whole, its other pieces too (the log and the Mods tab say so). A site that would take the sites'
+  chunks past 512 MB draws nothing.
+- Two mods that change the same entry: the lower one's change is left out whole (no record-by-record merge of one
+  placement chunk).
+- Collision as pieces covers added bodies and changed game bodies (moved, turned, pointed at a new shape or taken
+  away), not edits of the game's own shape data: such an edit ships as a whole file, which then loads only while no used mod adds or changes bodies in that
+  file.
+- Only navmesh grid 0 grows, east and south (its corner at (-12 km, -12 km) stays), up to 255 x 255 cells. The new
+  cells have no long-range entries: the game's own grid never has a tile without one, and what those entries are for
+  is not traced.
+- A save made on land in the grown grid may not load once the mod that grows it is left out, removed, or loses grid 0
+  to a higher mod that sets it: the player then stands where grid 0 has no cells.
+- Pieces are replaced, not rewritten in place, while the game runs (mod managers write a new file and rename it).
+  On Windows an in-place write is refused while the game has the piece open. On Linux nothing refuses it: a piece
+  that got shorter stops the game with a line saying so, and one rewritten at the same size or longer is read as it
+  now is, which no longer matches the header it was placed by.
+- A navmesh tile replaced after the start and before it is opened (seconds after the start) is read as it is now
+  when it has the size the start found (a mod reinstalled, or the tile made again; a different tile of that size may
+  not match the header it was placed by). At another size it reads as zeros until the next start. One that can't be
+  opened (removed, or held by another program) reads as zeros and is tried again at a read a second or more later,
+  three tries in all, then reads as zeros until the next start. Zeros are a tile with no navmesh: a map jump to a spot only that tile covers may not finish loading.
+  Each case logs a line naming the file, the game is not stopped, and the Mods tab asks for a restart.
+- The Mods tab notices a piece changed through its own folder. On Windows, a piece that is a hard link changed
+  through another of its names shows no change in its folder's listing: the change applies at the next start
+  without the tab asking for it.
+- Each piece the game reads from stays open for the run once opened (bodies files, patched chunks and pieces lost to
+  a higher mod are closed after the build). On Linux that counts against the open-file limit (`ulimit -n`, often
+  1024 outside Steam): the used mods' pieces together (every piece counts, also those closed after the build), with
+  256 more for the rest of the game, must fit within it, and a mod whose pieces would pass it is left out at start
+  with "can't be opened (too many open files?)".

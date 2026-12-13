@@ -267,15 +267,13 @@ static uint16_t published;
 /* V189 diagnostic (V188 manual: on both games 0x562be0 stops at its third
    stage, the byte at field+0x210d0 of *(0x1df5978) being 0; no write to it was
    found statically). The field object's location struct +0x2107c..+0x210e0 is
-   logged whenever it changes, and the first writes into +0x210c8..+0x210e0 are
-   caught with their call chains (rt_watch_range). Read-only. */
+   logged whenever it changes. Read-only. */
 static void location_watch(void){
     uint64_t field=0;
     if(!plat_mem_read(MAIN(0x1df5978),&field,8) || field<0x10000 || (field&7))return;
     unsigned char now[0x64];
     if(!plat_mem_read(field+0x2107c,now,sizeof now))return;
-    static unsigned char last[0x64];static int have;static unsigned reports;static uint64_t last_field;
-    if(field!=last_field){last_field=field;rt_watch_range(field+0x210c8,0x18);}
+    static unsigned char last[0x64];static int have;static unsigned reports;
     if(have && !memcmp(now,last,sizeof now))return;
     memcpy(last,now,sizeof now);have=1;
     if(reports>=200)return;

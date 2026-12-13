@@ -1,6 +1,9 @@
 // The software keyboard's front end for SDL windows (swkbd.h): a text field on the menu overlay (ui/menu.h,
-// menu_text_begin) over the game's last frame. The game waits for the answer and presents nothing meanwhile, so this
-// thread presents that frame again about 60 times a second (vk_present_repeat) until the field answers. SDL text input is
+// menu_text_begin) over the game's last frame. The game's applet call waits for the answer and presents nothing
+// meanwhile, so this thread presents that frame again about 60 times a second (vk_present_repeat) until the field
+// answers. A request with game_presents set (the native screens' join entry, native_ui_adapter.c) comes from a thread
+// beside a game that keeps running and presenting, and the overlay draws the field in each of those presents; there
+// this thread presents nothing, so old frames do not interleave with the game's own. SDL text input is
 // on while it is up, allowing physical text input and a system keyboard where supported. The controller grid works
 // without a system keyboard: A selects a key, Plus or OK confirms, and B or Cancel cancels. Enter / Esc also work. XCX asks for one name, the player character's after the avatar is
 // made. Before the game has presented anything (the --probe-services cases) there is no frame to draw over: the
@@ -22,7 +25,8 @@ static size_t units(const uint16_t *s) {
 }
 
 int text_entry_run(const SwkbdRequest *req, uint16_t *out, size_t cap, size_t *n) {
-    if (!vk_present_repeat()) {   // no frame to draw over
+    const int repeat = !req->game_presents;
+    if (repeat && !vk_present_repeat()) {   // no frame to draw over
         const char *test = cfg_get("XCX_SWKBD_TEST");
         if (test && !strcmp(test, "cancel")) { *n = 0; return 0; }
         size_t k = units(req->initial);
@@ -41,9 +45,9 @@ int text_entry_run(const SwkbdRequest *req, uint16_t *out, size_t cap, size_t *n
     int answer;
     while (!(answer = menu_text_poll(text, sizeof text))) {
         plat_sleep_ms(15);
-        vk_present_repeat();
+        if (repeat) vk_present_repeat();
     }
-    vk_present_repeat();   // the frame without the entry, until the game presents again
+    if (repeat) vk_present_repeat();   // the frame without the entry, until the game presents again
     gfx_window_sdl_text_input(0);
     rt_log("swkbd: %s", answer > 0 ? "OK" : "cancelled");
     if (answer < 0) {

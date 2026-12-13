@@ -8,3 +8,6 @@ void binds_rows(float scale);
 void binds_after_page(void);
 // A cell waits for a press (or its press is still reaching the menu): B, Esc, L / R and the tab keys stay on the page.
 bool binds_modal(void);
+// The button of the connected gamepad that sends a game button (B_A..), as the Controls tab names it: the pad's own label
+// (X, Triangle ...) or its place. NULL without a gamepad or with the action on no button.
+const char *binds_pad_button(int action);

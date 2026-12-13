@@ -31,8 +31,18 @@ This repository is public. Game data lives outside it and every derived file sta
 - Every lifter change passes the differential tests against Unicorn ([docs/building.md](docs/building.md), "Checks"). After changing `recomp/jumptables.py`, `tests\jumptables_check.py` reports 0 disagreements on 1.2.1 and 1.4.3.
 - `recomp/layout.py` alone decides module bases.
 - Graphics bugs: [docs/maxwell.md](docs/maxwell.md) lists the Maxwell behaviour the Vulkan path must match and the XCX bugs other ports fixed.
+- Game screens (menus and other screens the player sees): start with the game's own widgets, drawn by the game itself, by hooking the data it builds them from (item arrays, icon ids, textures as they are uploaded). The feature then follows the game's layout, aspect ratio, text and controller handling, and players can use it from the game's own menus. Use a host overlay, ImGui or both when the feature specifically calls for one, or when the game has no screen for it, and say why in the code and the docs.
+- A new setting gets a credit line under its row naming the person who built it, never the AI tool; code ported or reworked from someone else credits them in that line and with `Co-authored-by:` in the commits. Never write or change credit for someone else's work unless they agreed to it ([runtime/cfg_rows/README.md](runtime/cfg_rows/README.md), "Credits").
 - Comments say what the code does and why, in words that stand on their own. Cite our code by file plus function (a line number may follow as a hint) and upstream code by project, file and function: `refs/` moves, so its line numbers rot. Commit hashes belong to the attribution of copied code.
 
 ## Writing
 
 Code, comments, docs and commit messages are in English. Commit messages are plain sentences without type prefixes.
+
+## Pull requests
+
+The rules for size and order are in [CONTRIBUTING.md](CONTRIBUTING.md), "Pull requests".
+
+- When the work is more than one pull request, propose the split before writing code: the pieces, their order, and how
+  each one is tried or tested without the later ones. For a large feature, draft the issue or Discussion for that.
+- Build the first piece and offer to open it before you start the next.

@@ -34,7 +34,7 @@
 #include "host.h"
 #include "vk.h"
 #include "vk_exec.h"
-#include "vk_dlss.h"
+#include "vk_upscale.h"
 
 #define BANKS 18
 #define SBUFS 5   // 4: vertex attribute 1's buffer (v1)
@@ -207,7 +207,7 @@ static void palette_frame(void) {
 void vk_mvsurvey_draw(VkExec *ex) {
     if (!S.on) survey_init();
     if (S.on < 0) return;
-    if (!vk_dlss_scene_draw(ex)) return;
+    if (!vk_upscale_scene_draw(ex)) return;
     for (int b = 0; b < BANKS + SBUFS; b++) {
         p_bind_buf vb = {0};
         if (b == BANKS + SBUFS_SB) {   // vertex attribute 1 (XCX's palette index): its stream's buffer

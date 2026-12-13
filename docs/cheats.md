@@ -6,6 +6,15 @@ folder. When there are both, the **Show** row at the top switches between the tw
 cheats of both can be on at once. A cheat switched on applies at once and stays on after a restart. Turning **Cheats**
 off stops every cheat and hides the tab; the ones chosen come back when it is turned on again (`cheats` in `xcx.ini`).
 
+A cheat can also be on for this run of the game only: the controller button bound to X (left on an Xbox or
+PlayStation pad in the Xbox layout, top on a Switch pad in the Nintendo layout; the cheat's description names it for
+the pad connected) or a right-click on its row marks it **until restart** (shown under its On; on an Off cheat it
+switches the cheat on as well), and the next start begins with it off. The same again takes the mark away, so it
+stays on after restarts as before. On a row with several values (Movement Speed, EXP ...) the mark belongs to the
+value that is on and stays when another value is picked; while the row is Off, the mark switches its first value on,
+marked. Switching a marked cheat off and on again clears the mark. **Turn all off**, at the top of the tab, says how
+many cheats are on in both lists and switches them all off when pressed twice within three seconds.
+
 Cheats change the running game, and the game saves what it finds in memory. Back up your saves first.
 
 ## Built-in cheats
@@ -16,7 +25,8 @@ The names were cleaned up for the menu; the codes are unchanged, except four. Ma
 Funds to 99,999,999, the game's cap, once a save is loaded, and clears the register it used, so the cheats after it
 write where they mean to (see Cheat files). Items Not Used Up in Battle or Upgrades also skips the two
 stores after the count that empty the item's slot when the stack is no larger than the amount used, so a stack of one
-(often the case with Skell battle items) stays as well. The list is `tools/data/cheats/EC4ED46BBC4A9EBB.txt`.
+(often the case with Skell battle items) stays as well. EXP x0.5, EXP x2 and EXP x3 are the recomp's own as well:
+the EXP cheats' code with other multipliers. The list is `tools/data/cheats/EC4ED46BBC4A9EBB.txt`.
 The runtime embeds it and every install builds its code cheats into the game, so they need no files and no extra
 setup run. Values a cheat set stay where they are when it is switched off.
 
@@ -59,10 +69,12 @@ mods/
 ```
 
 `cheats-enabled.txt` holds one line per cheat that is on: the mod folder, a tab and the cheat name (`Built-in` is the
-folder of the port's own cheats). A name that a cheat file repeats gets `#2`, `#3` ... after it from its second
-cheat on, so each of them is switched on its own. To edit it by hand, close the game first (or press **Reload cheats**
-afterward), keep the tab a tab and save it as UTF-8. A BOM at its start, CRLF line ends and `#` lines are accepted. The
-menu rewrites the file when a cheat is switched, and then `#` lines are gone.
+folder of the port's own cheats). A cheat marked until restart has a tab and `session` after its name; the game drops
+those lines when it starts, before it reads the cheats (Reload cheats later keeps them). A build without the mark
+reads such a line as a cheat it doesn't have, so the cheat is off there. A name that a cheat file repeats gets `#2`,
+`#3` ... after it from its second cheat on, so each of them is switched on its own. To edit it by hand, close the game
+first (or press **Reload cheats** afterward), keep the tab a tab and save it as UTF-8. A BOM at its start, CRLF line
+ends and `#` lines are accepted. The menu rewrites the file when a cheat is switched, and then `#` lines are gone.
 
 A file has a `[Name]` line per cheat, followed by lines of eight-digit hex words. All opcodes are supported. `{Name}`
 marks a master code, which always runs. Sections without code, such as credits, are dropped.
@@ -78,7 +90,9 @@ set is still set in the cheats after it, and an instruction or memory write (opc
 the address. Almost every cheat writes with offset register 0, so a cheat that leaves r0 set sends the writes of the
 later cheats the interpreter runs (button cheats such as Hover and the item cheats) elsewhere, and they do nothing;
 the code cheats the setup builds into the game don't go through registers. Clear such a register at the end of the
-cheat (`400R0000 00000000 00000000`). `tests/cheats_registers_test.py` checks the built-in list for this.
+cheat (`400R0000 00000000 00000000`). `tests/cheats_registers_test.py` and `--probe-cheats` check the built-in list
+for this. For a cheat file of a mod, `logs/xcx.log` says so once when a cheat's instruction write lands away from the
+instruction it names (`an instruction write for main+0x... went to 0x... instead`), with the value the register held.
 Memory region 0 is `main`, and pointers read from the game can be followed as they are. The pause and resume opcodes
 (`FF0`, `FF1`) do nothing. The debug log opcode (`FFF`) writes to `logs/xcx.log` when its value changes.
 
@@ -98,6 +112,12 @@ instead: `tools/cheats.py` turns each one into a patch set that the Cheats tab s
   code is built in at the cheat's site, with its own branches (if/else, loops, more than one way back), `adrp`, and a
   call or a jump back out as its last instruction. A cave that ends by calling a function of the build it was written
   for, in place of the call it replaced, calls this build's function instead (Max Arts and Skills).
+- A cave that loads a constant and adds it to a stored float it loaded from the same place (Moon Jump adds 3.0 to the
+  leader's height) is taken to step once per frame, as written for the console's 30 fps. The setup scales that constant
+  by 30 / the frame rate, so Moon Jump lifts as fast per second at 60 or 120 fps as on the console. The setup goes by
+  the shape of the code alone, so a cave of that shape on code that runs once per event, not per frame, is scaled too.
+  It costs seven instructions each time the cave runs. Hover is not affected: its steps up and down come from the cheat
+  interpreter, which runs 12 times a second at any frame rate.
 - Button cheats (`8` opcode around the code writes) act only while their buttons are held. A cheat that waits for
   L + R + ZL + ZR together (Custom Augments) gets them: while it is switched on, holding the four does not open the
   Quit Game prompt, which would keep them from the game and the cheats.

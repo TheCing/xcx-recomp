@@ -56,6 +56,12 @@ bool opt_row_text(const char *id, const char *label, const char *desc, bool on);
 // A choice over a list the caller builds, not a setting (a group of cheats): names[cur] shown, names[0] first (Off).
 // id, label and desc as for opt_row_text. Returns the index the player stepped to, or -1 when unchanged.
 int opt_choice_text(const char *id, const char *label, const char *desc, const char *const *names, int n, int cur);
+// The next opt_row_text or opt_choice_text row takes a mark of the caller's (a cheat on until the next start only):
+// note, when not NULL, shows under its value in place of the "default" mark, and the game's X button
+// (ImGuiKey_GamepadFaceUp, whichever pad button is bound to it) on the selected row or a right-click on the row asks to
+// flip it. opt_mark_flipped: the last such row was asked this frame. A grayed-out row takes no mark.
+void opt_mark_next(const char *note);
+bool opt_mark_flipped(void);
 // A wrapped line of text that is not from the catalog (a path).
 void opt_text_raw(const char *text);
 // lo..hi in steps of step (left and right held for a second go ten times as fast); fmt formats the value ("%.0f %%").

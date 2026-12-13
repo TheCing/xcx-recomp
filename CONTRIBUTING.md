@@ -6,7 +6,7 @@ Nothing that came out of the game goes into the repository: no game files, keys,
 
 Two checks enforce this:
 
-- CI runs `tools/check_content.py` on every push and pull request.
+- CI runs `tools/check_content.py` on every pull request, on master and on `ci/` tags.
 - The same check runs before each local commit once you enable the hooks, which also refuse a push to `master` or
   `main` (changes go through a branch and a pull request):
 
@@ -28,13 +28,25 @@ GPL projects (yuzu, suyu, OpenSmash-Ultimate, Unicorn inside the game binary) ca
 
 Use the issue form. Include the port version and game update from the title line of the settings menu (F1), your GPU and driver (Copy system info in the menu's Advanced tab copies them), the log (`logs\xcx.log` next to `xcx.exe`; after a crash, copy it before you start the game again), and the steps to reproduce. Screenshots are fine; recordings of long gameplay are not needed.
 
+## Suggesting features
+
+Ideas and feature requests go to [Discussions > Ideas](https://github.com/jmars125/xcx-recomp/discussions/categories/ideas),
+not to issues. Search there first and add a 👍 to an idea you want; votes help decide what gets built. Once someone
+starts building an idea, the work is tracked in an issue or pull request linked from it.
+
 ## Pull requests
 
-- One topic per pull request.
+- One topic per pull request: it does one thing you can say in a sentence, and it can be tried or tested without the
+  pieces that come after it (a test is enough for a piece with nothing to see).
+- A new feature is optional: for players who don't turn it on, the game stays as it was.
+- Split larger work. For a large feature, first agree on the pieces and their order in an issue or a Discussion. Open
+  the first piece before you build the later ones; draft pull requests are welcome.
 - Describe the problem, then what changed.
 - Say how you tested it: which version, which scene, how long.
 - Add `changelog/<pull request number>.md` with an area and one or two lines for the release notes
   ([changelog/README.md](changelog/README.md)).
+- A new setting has a credit line under its row, and a new contributor a line in `runtime/credits.inc`
+  ([runtime/cfg_rows/README.md](runtime/cfg_rows/README.md), "Credits").
 - A change to the lifter (`recomp/`) or the CPU headers passes the differential tests in [docs/building.md](docs/building.md), "Checks".
 - Commit messages are plain sentences, without `feat:` or other prefixes.
 - AI-assisted code is welcome. You are responsible for having read and run it.

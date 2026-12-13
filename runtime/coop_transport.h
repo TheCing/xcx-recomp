@@ -1,121 +1,111 @@
-/* Original experimental XCX co-op transport. No game memory or save access. */
-#ifndef XCX_COOP_TRANSPORT_H
-#define XCX_COOP_TRANSPORT_H
+// The co-op transport: one game's end of a room (docs/sim-online/transport.md). It joins the room at the hub, sends
+// and receives whole messages for the layers above, and tells them who is in the room. Below it are the datagram
+// (coop_wire.h), the hub (coop_hub.h) and a backend that moves datagrams; `loopback` is the one backend so far.
+//
+// The plan's names (issue #396) and these: tp_open, tp_send, tp_budget, tp_poll, tp_close are coop_tp_open and so on,
+// with a handle, since a test runs several transports in one process.
+//
+// Threads. A transport has a thread of its own that receives, answers the hub and sends the keep-alive, so a game
+// that is loading stays in the room. The game that created the room also runs the hub, on a second thread. Every
+// function here is called from one thread, the game's; the callback of coop_tp_poll runs on it too, and calls none of
+// them but coop_tp_send and coop_tp_budget: coop_tp_close in particular frees what the poll is still reading.
+#ifndef COOP_TRANSPORT_H
+#define COOP_TRANSPORT_H
 
+#include <stddef.h>
 #include <stdint.h>
-#include "coop_action_journal.h"
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-typedef struct XcxCoopTransport XcxCoopTransport;
+#include "coop_hub.h"
 
 enum {
-    XCX_COOP_LOCOMOTION_KNOWN = 1u,
-    XCX_COOP_LOCOMOTION_AIRBORNE = 2u,
-    XCX_COOP_LOCOMOTION_DASH = 4u
+    COOP_TP_LOOPBACK = 1,   // UDP on 127.0.0.1, unencrypted: games on one computer
 };
-
-typedef struct XcxCoopState {
-    uint32_t area;
-    float x, y, z, yaw; /* Game coordinates; yaw in radians. */
-    uint32_t locomotion_flags; /* Zero means unknown. AIRBORNE/DASH require KNOWN. */
-} XcxCoopState;
-
-typedef struct XcxCoopTransportStats {
-    uint64_t sent, received, rejected, io_errors, timeouts;
-    uint64_t stale, resets, restarts;
-} XcxCoopTransportStats;
-
-/* Single-threaded API: call every function for an instance on the same thread.
-   Explicit opt-in only: opening binds UDP to 127.0.0.1, never a LAN interface.
-   Accepts only the configured opposite port on 127.0.0.1. Ports must differ and
-   the shared session token must be nonzero. The token separates experiments;
-   it is NOT authentication or encryption. Returns NULL on failure/unsupported OS.
-   Windows loads ws2_32 dynamically; no additional linker library is required. */
-XcxCoopTransport *xcx_coop_transport_open(uint16_t local_port, uint16_t remote_port,
-                                          uint64_t session_token);
-void xcx_coop_transport_close(XcxCoopTransport *transport);
-
-/* Sends one fixed-size versioned datagram immediately, without blocking.
-   Returns 1 on success. Finite coordinates within +/-1,000,000 and yaw within
-   +/-1,000 radians are required. Locomotion flags must contain only the defined
-   bits, with KNOWN set whenever AIRBORNE or DASH is set. Sequence numbers are
-   assigned by the sender. Flags describe a sample, not a native action request.
-   No actor pointers, combat, rewards, progression or save fields are sent. */
-int xcx_coop_transport_send(XcxCoopTransport *transport, const XcxCoopState *state,
-                            uint64_t now_ms);
-
-/* Send the complete bounded journal beside a pose. All events retain their
-   original source time. Malformed snapshots are refused atomically. The legacy
-   send API sends disarmed epoch 1; activating actions later requires a new epoch. */
-int xcx_coop_transport_send_actions(XcxCoopTransport *transport, const XcxCoopState *state,
-    const XcxCoopActionSnapshot *actions, uint64_t now_ms);
 
 enum {
-    XCX_COOP_ACTIONS_BASELINE = 1u,
-    XCX_COOP_ACTIONS_DISCONTINUITY = 2u
+    COOP_TP_PACKET = 1400,    // the packet capacity the game is told: what it fills each of its packets to
+    COOP_TP_DATAGRAM = 1200,  // the longest datagram sent, header included; a longer message is split
+    COOP_TP_BUDGET = 0x200,   // the game's packets one destination takes per pass (the original's own number)
+    // Datagrams and room events kept between two polls; more datagrams are dropped and counted. It holds what every
+    // other member can send this game in one pass: their full budgets, each packet in two datagrams.
+    COOP_TP_QUEUE = (COOP_MAX_PEERS - 1) * COOP_TP_BUDGET * 2,
+    // The receive and the send buffer asked of the OS for each socket, in bytes: the same pass. The OS may give less
+    // (docs/sim-online/transport.md, "The loopback backend").
+    COOP_TP_SOCKET_BUFFER = COOP_TP_QUEUE * COOP_TP_DATAGRAM,
 };
-/* Drain validated events accumulated across every accepted packet. Flags are
-   lifecycle boundaries, not an event count. Clear the consumer's old schedule
-   and preserve same-binding release cleanup BEFORE using out when either flag
-   is set. Only events after the latest boundary survive. Repeats never replay.
-   Capacity overflow or events older than 250ms discard the whole pending batch
-   and fence the receiver. Call once after poll; output is not a native scheduler.
-   With NULL out nothing is drained. Unsupported/NULL transports clear out. */
-uint32_t xcx_coop_transport_take_actions(XcxCoopTransport *transport, uint64_t now_ms,
-    XcxCoopActionBatch *out);
-/* Fence only actions and discard their pending queue; poses remain available.
-   Call on a change to ineligible action state, not continuously each frame. */
-void xcx_coop_transport_reset_actions(XcxCoopTransport *transport, uint64_t now_ms);
 
-/* Drop the displayed pose and require a packet produced AFTER now_ms. Call on
-   pause/resume, actor replacement and transitions. Sequence/time high-water marks
-   remain intact, so old packets cannot become a new session after a reset. */
-void xcx_coop_transport_reset(XcxCoopTransport *transport, uint64_t now_ms);
+// Why a room ended for this game: one of the hub's reasons (COOP_HUB_LEFT ..), or one of these.
+enum {
+    COOP_TP_NO_ANSWER = 16,   // the hub never answered, or stopped answering, for loss_ms
+    COOP_TP_FULL = 17,        // the hub had no seat (it holds a seat for a few seconds after a member left)
+    COOP_TP_OVERRUN = 18,     // the game polled nothing while COOP_TP_QUEUE room events came: one could not be kept,
+                              // so the game's view of the room could not be made right again. The hub was told END
+};
 
-/* Drain at most 64 packets; return how many valid newer samples were accepted.
-   now_ms must use the same machine-wide monotonic clock as send (the runtime uses
-   Windows QPC milliseconds). This transport is still localhost-only. A future
-   LAN transport needs negotiated clocks/freshness, not these absolute timestamps.
-   No polling loop waits for a packet.
-   Wrong endpoint, size, magic, version, flags, token, sequence or float values
-   are rejected. Packets older than 250 ms or from the future are rejected.
-   A pose expires 500 ms after its source timestamp. A >500 ms polling gap resets
-   the receive gate; queued packets from before resumption cannot reactivate it.
-   A new sender incarnation can restart its sequence without waiting for timeout.
-   Up to 64 retired incarnations remain rejected even with a newer timestamp;
-   further identity changes fail closed until this transport is reopened.
-   Call poll even while the game is loading; suppress send when no actor exists. */
-int xcx_coop_transport_poll(XcxCoopTransport *transport, uint64_t now_ms);
+typedef struct {
+    uint8_t backend;        // COOP_TP_LOOPBACK
+    uint8_t create;         // 1: create the room and run its hub; 0: join the room at `port`
+    uint8_t capacity;       // create: seats, 2 to COOP_MAX_PEERS
+    uint8_t generation_set; // create: 1 to open the room as `generation` (a room's next session); 0 picks at random
+    uint16_t generation;
+    uint16_t port;          // the hub's port on this computer; create with 0 lets the OS pick (coop_tp_port)
+    uint32_t alive_ms;      // the keep-alive's period; 0: 1,000. Less than loss_ms
+    uint32_t loss_ms;       // silence after which a member, or the hub, is given up; 0: 10,000
+    uint32_t hold_ms;       // create: how long a left seat stays taken; 0: 5,000 (the hub's "no hold" is not offered)
+} CoopTpConfig;
 
-/* Get a smoothed pose, or 0 when no live peer exists. Position and shortest-path
-   yaw move toward the latest received state with a 100 ms linear blend factor.
-   dt_seconds is clamped to [0, 0.1] to bound long-frame jumps. The first sample,
-   an area change and a reconnect snap to the new pose (no cross-area blending).
-   Locomotion flags always copy the latest accepted target, even when dt is zero;
-   they are never interpolated. Failure clears out->locomotion_flags when out is
-   non-NULL; the pose fields retain their previous failed-sample behavior.
-   This is latest-target smoothing, not clock-synchronized snapshot playback.
-   Call once per game frame after poll. The caller must refuse to apply a pose
-   whose area differs from its own, and invalidate its actor on area transitions. */
-int xcx_coop_transport_sample(XcxCoopTransport *transport, uint64_t now_ms,
-                             float dt_seconds, XcxCoopState *out);
+enum {
+    COOP_TP_JOINED = 1,     // this game has its seat: `peer` is its peer id, `creator` the room's creator. The first
+                            // event, unless the join fails: then COOP_TP_ENDED is the only one
+    COOP_TP_PEER_JOINED,    // another member: `peer`
+    COOP_TP_PEER_LEFT,      // `peer` left: `reason` (a COOP_HUB_ reason; 0 when the hub's notice was lost)
+    COOP_TP_ENDED,          // the room is over for this game: `reason`. Nothing follows, and the poll that reports
+                            // it returns; close the transport after that poll, not from the callback
+    COOP_TP_MESSAGE,        // a whole message from `peer`: `kind`, `bytes`, `size`; `to_all` when it was sent to all
+};
 
-const XcxCoopTransportStats *xcx_coop_transport_stats(const XcxCoopTransport *transport);
+typedef struct {
+    uint8_t type;           // COOP_TP_JOINED ..
+    uint8_t peer;
+    uint8_t creator;
+    uint8_t reason;
+    uint8_t kind;           // COOP_WIRE_CARRIER, COOP_WIRE_STATE or COOP_WIRE_LINK
+    uint8_t to_all;
+    const uint8_t *bytes;   // valid during the callback
+    size_t size;
+} CoopTpEvent;
 
-/* Wire format v4: exactly 404 bytes, little endian. Bytes 0..3 "XCOP", u16
-   version=4, u16 reserved=0, u64 session, u32 sequence, u32 area, four IEEE-754
-   binary32 values x/y/z/yaw, u64 sender incarnation, u64 source timestamp_ms,
-   u32 locomotion_flags at byte 56. Then u64 journal epoch at 60, u64 watermark
-   at 68, u32 ready at 76, u32 count at 80, sixteen 20-byte event slots at 84:
-   u64 sequence, u64 original source_ms, u32 START/RELEASE. Unused slots are zero.
-   Both peers must use v4; previous versions are rejected.
-   Incarnation is not authentication. This independent
-   local-test protocol must not be exposed to a public network. */
+typedef void (*CoopTpPoll)(void *context, const CoopTpEvent *event);
 
-#ifdef __cplusplus
-}
-#endif
+typedef struct CoopTp CoopTp;
+
+// Opens a socket, starts the threads and begins to join; the answer comes as COOP_TP_JOINED or COOP_TP_ENDED from a
+// later coop_tp_poll. NULL when the config is unusable (alive_ms not less than loss_ms included) or the OS refuses
+// (the hub's port is taken).
+CoopTp *coop_tp_open(const CoopTpConfig *config);
+
+// Sends one message of at most COOP_WIRE_MESSAGE_MAX bytes to member `dst`, or to every other member with dst 0
+// (COOP_WIRE_STATE only). 1 when every datagram of it was handed to the OS; delivery is not promised. 0 before
+// COOP_TP_JOINED, after COOP_TP_ENDED, for a dst that is no member, and for a message too long.
+int coop_tp_send(CoopTp *tp, unsigned dst, unsigned kind, const void *bytes, size_t size);
+
+// How many more of the game's packets `dst` takes in this pass: COOP_TP_BUDGET less the COOP_WIRE_CARRIER messages
+// sent to it since the last coop_tp_poll. 0 for a dst that is no member. The game's network backend answers the
+// game's question "how many packets may I build for this station" with it.
+unsigned coop_tp_budget(const CoopTp *tp, unsigned dst);
+
+// Hands over, in the order they happened, every room event and whole message since the last call, and begins the
+// next pass of the budget. Once per frame. COOP_TP_ENDED comes after everything that was received before the end.
+void coop_tp_poll(CoopTp *tp, CoopTpPoll callback, void *context);
+
+// Leaves the room (the creator's leaving ends it for everyone), stops the threads and frees tp. Not from the callback
+// of coop_tp_poll.
+void coop_tp_close(CoopTp *tp);
+
+unsigned coop_tp_self(const CoopTp *tp);         // this game's peer id; 0 before COOP_TP_JOINED was polled
+unsigned coop_tp_creator(const CoopTp *tp);      // the creator's; 0 as above
+unsigned coop_tp_roster(const CoopTp *tp);       // bit (id - 1) for each member the game was told of
+unsigned coop_tp_generation(const CoopTp *tp);   // the room's generation; 0 as above
+unsigned coop_tp_port(const CoopTp *tp);         // the hub's port
+uint64_t coop_tp_overflowed(const CoopTp *tp);   // datagrams dropped because COOP_TP_QUEUE were waiting for a poll
+
 #endif

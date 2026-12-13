@@ -105,6 +105,15 @@ static int shown_layout(void) {
     return l >= 0 ? l : input_pad_layout_pick(cfg_value("XCX_PAD_LAYOUT"), 0);
 }
 
+const char *binds_pad_button(int action) {
+    int layout = input_pad_layout();
+    if (layout < 0) return nullptr;
+    InputMap m;
+    input_map_snapshot(&m);
+    uint8_t p[INPUT_PAD_BINDING_MAX];
+    return input_map_pads_of(&m, action, layout, p, INPUT_PAD_BINDING_MAX) > 0 ? pad_label(p[0]) : nullptr;
+}
+
 // Writes the bind_ line of every action whose line for m differs from the one set; a line at the defaults goes away.
 static void write_lines(const InputMap *m) {
     for (int a = 0; a < ACTION_COUNT; a++) {

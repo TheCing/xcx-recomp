@@ -8,13 +8,18 @@
 // (IMGUI_ENABLE_TEST_ENGINE, tools/build_game.py) test ImGui's TestEngineHookItems flag at each item while the overlay
 // lays out a frame; only a plan with a padpress line sets it. Built with -DXCX_NO_TEST_HOOKS (tools/build_game.py
 // --no-test-hooks), TEST_HOOKS_ON() is the constant 0 and the compiler removes every TEST_HOOKS_ON() site, ImGui's
-// hooks are not built, XCX_INI is not read, and the hook functions are left with no callers. test_world_loaded stays in
-// use: the input script's "every ... until world" lines (input.c) are not a test hook and work in every build.
+// hooks are not built, XCX_INI is not read, and the hook functions are left with no callers but two: main.c fnprof_hit
+// calls test_fnrec_hit, reached only while g_fnprof is set, which only the fnrec plan line (never registered there)
+// does; test_world_loaded stays in use: the input script's "every ... until world" lines (input.c) are not a test hook
+// and work in every build.
 // The weather pin's two sites (patch set "weather", recomp/patches-upd.txt) are not TEST_HOOKS_ON() sites: they are the
 // patch sets' own switch test (rt_patch_on), off by default, and the generator writes them into every build, a
 // --no-test-hooks one included.
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
+
+#include "perfmon.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -73,8 +78,39 @@ int test_hooks_hide_ui_on(void);
 void test_time_init(void);      // time_of_day.c: XCX_TIME_OF_DAY*, plan line "time"
 void test_weather_init(void);   // weather.c, after rt_patches_init: XCX_WEATHER, plan line "weather"
 void test_world_probe_init(void);   // world_probe.c: the camera, the party leader, warp, jump, spots, turn
-// world_probe.c, behind TEST_HOOKS_ON(): every draw's vertex c3 binding (vk_exec_draw.c, the camera)
-void world_probe_note_draw(uint64_t addr, uint64_t size, uint64_t frame);
+void test_perf_init(void);          // perf_step.c: the perf stepper, plan lines "perf" and "perfstep"
+// perf_step.c, for the perf log (ui/menu.cpp perf_log_tick): each perflog line with its numbers; the stepped setting
+// ("XCX_...", NULL with no run on) for the line's tag; the stepper box's text (0 with no run on; out may be NULL); the
+// average, 99th percentile and worst of the newest frame times (how many there were)
+void rt_perf_step_sample(const char *line, const PerfStats *s, float p99);
+const char *rt_perf_step_setting(void);
+int rt_perf_step_status(char *out, size_t n);
+int rt_perf_step_frames(const PerfStats *s, int want, float *avg, float *p99, float *max);
+void test_dev_grant_init(void);     // dev_grant.c: XCX_DEV_GRANT, a Skell, flight, items, named settings, ride
+void test_save_meta_init(void);     // save_meta.c: XCX_SAVE_META*, plan line "meta"
+void test_traces_init(void);        // test_traces.c: plan lines fnrec and watch
+// save_meta.c, behind TEST_HOOKS_ON() (fs_host.c, a save written): the next present dumps the game data object
+void save_meta_committed(void);
+void save_meta_flush(void);   // ... and at the run's end (boot.c), behind TEST_HOOKS_ON(): the dumps still queued
+
+// Debug traces (test_traces.c, docs/testing.md "Debug traces"). main.c fnprof_hit forwards every lifted function's
+// entry here while a plan's fnrec window has g_fnprof set (cpu.h FN_ENTER tests that flag at every function entry).
+void test_fnrec_hit(uint64_t addr, uint64_t lr, uint64_t x0);
+void test_romfs_trace(const char *key);   // romfs_mods.c romfs_mod_declines: a path the game looks up (XCX_ROMFS_TRACE)
+
+// What a draw is (test_draw.c): XCX_DRAW_HIDE, XCX_DRAW_CALLERS and the plan line framedump (the frame dump's captures
+// on demand, vk_dump.c). test_draw_init reads the keys at start-up and sets the flags; each site tests TEST_HOOKS_ON()
+// and then its flag.
+extern int g_test_draw_hide;      // XCX_DRAW_HIDE has hashes
+extern int g_test_draw_callers;   // XCX_DRAW_CALLERS: 1 instanced draws, 2 every draw
+void test_draw_init(void);
+// vk_exec_draw.c prepare_draw, per replayed draw: 1 when the draw's vertex or fragment shader (GfxShader, gfx.h) or its
+// program's guest code (prog_t, nvn_obj.h) has a hash XCX_DRAW_HIDE names: the draw is skipped.
+struct GfxShader;
+int test_draw_hidden(const struct GfxShader *vs, const struct GfxShader *fs, const void *prog);
+// nvn_api_cmd.c draw_caller, per recorded draw the mode tallies: the game's return address and the two above it on the
+// frame-pointer chain (0 where the chain ends), the vertex or index count, the instances (-1 for an indirect draw).
+void test_draw_caller(const uint64_t lr[3], int32_t count, int32_t inst);
 
 // A picture of the presented frame a hook asks for (a saved spot's): boot.c rt_frame_presented writes it, without the
 // menu's overlay.
