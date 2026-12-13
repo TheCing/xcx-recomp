@@ -471,6 +471,60 @@ static void skell_animation_changes(Cpu *c,const char *side) {
         rt_log("native companions: %s: ridden Skell animation: ms %llu slot %u Skell %u rider %u",side,(unsigned long long)plat_now_ms(),slot,sa,ra);
     }
 }
+/* Read-only (the host's crash of 2026-12-13 in the original's 0x3a714: a follower's animation
+   player answered "has motion N flag F" from an entry of its motion pointer array that held a
+   movement record's unset parameter, 0x3dcdcdcdc, in place of a motion record's address). The
+   animation player is the action part's object's +0x18 (actor +0x1f8 -> +0x20 -> +0x18); its pack
+   header is at +0x28 with the count of unnamed motions at +0x1c, and the array of their record
+   addresses at +0x58 (0x37240 allocates it, 0x37cc0 fills it, 0x30520 builds the number tables from
+   it). Every update, for every party slot: a copy of the array is kept, and a change of an entry
+   under the same player, array and count is reported with what lies at the array's block now. */
+static void animation_array_watch(const char *side) {
+    enum { MAX=2048 };
+    static struct { uint32_t handle,n;uint64_t player,array;uint64_t e[MAX];int known; } kept[XCX_PARTY_SLOTS];
+    static unsigned lines;static uint64_t now_e[MAX];
+    if(lines>=300)return;
+    for(unsigned slot=0;slot<XCX_PARTY_SLOTS;slot++) {
+        uint32_t handle=word(PARTY,0xc+0x14*slot);uint64_t actor=resolve(handle),part=actor?field(actor,0x1f8):0;
+        uint64_t action=part?field(part,0x20):0,player=action?field(action,0x18):0;
+        uint64_t array=player?field(player,0x58):0,header=player?field(player,0x28):0;
+        uint32_t n=header?word(header,0x1c):0;
+        if(!array || !n){kept[slot].known=0;continue;}
+        if(n>MAX)n=MAX;
+        if(!rd(array,now_e,8ull*n)){
+            if(kept[slot].known!=2){kept[slot].known=2;lines++;
+                rt_log("native companions: %s: animation array watch: ms %llu slot %u character %08x player %llx array %llx count %u: the array cannot be read",
+                    side,(unsigned long long)plat_now_ms(),slot,handle,(unsigned long long)player,(unsigned long long)array,n);}
+            continue;
+        }
+        int same=kept[slot].known==1 && kept[slot].handle==handle && kept[slot].player==player && kept[slot].array==array && kept[slot].n==n;
+        /* An unchanged array costs one read and one comparison; the entries are only followed below
+           when the array is new or has changed. */
+        if(same && !memcmp(now_e,kept[slot].e,8ull*n))continue;
+        unsigned bad=0,first=n,changed=0;
+        for(unsigned i=0;i<n;i++) {
+            uint16_t head=0;
+            if(!now_e[i] || (now_e[i]&3) || !rd(now_e[i],&head,2))bad++;
+            if(same && now_e[i]!=kept[slot].e[i]){if(first==n)first=i;changed++;}
+        }
+        if(!same || changed) {
+            uint64_t block=(array&~UINT64_C(0xfff))+0x10,block_word=0,array_word=0,action_word=0;
+            (void)rd(block,&block_word,8);(void)rd(array,&array_word,8);(void)rd(action,&action_word,8);
+            lines++;
+            if(!same)
+                rt_log("native companions: %s: animation array watch: ms %llu slot %u character %08x actor %llx action %llx player %llx header %llx array %llx count %u: first seen, %u entries that are no readable address",
+                    side,(unsigned long long)plat_now_ms(),slot,handle,(unsigned long long)actor,(unsigned long long)action,(unsigned long long)player,
+                    (unsigned long long)header,(unsigned long long)array,n,bad);
+            else
+                rt_log("native companions: %s: animation array watch: ms %llu slot %u character %08x action %llx player %llx array %llx count %u: %u entries CHANGED under the same player, first index %u was %llx is %llx; %u entries are no readable address now; the array's first word %llx, the word at its page +0x10 %llx",
+                    side,(unsigned long long)plat_now_ms(),slot,handle,(unsigned long long)action,(unsigned long long)player,(unsigned long long)array,n,
+                    changed,first,(unsigned long long)kept[slot].e[first],(unsigned long long)now_e[first],bad,
+                    (unsigned long long)array_word,(unsigned long long)block_word);
+        }
+        kept[slot].known=1;kept[slot].handle=handle;kept[slot].player=player;kept[slot].array=array;kept[slot].n=n;
+        memcpy(kept[slot].e,now_e,8ull*n);
+    }
+}
 static void movement_diag(Cpu *c,const char *side) {
     static uint64_t last;static unsigned count;static float before[XCX_PARTY_SLOTS][3];
     uint64_t now=plat_now_ms();
@@ -614,7 +668,7 @@ void xcx_native_companions_publish(Cpu *c,uint64_t interface,unsigned role) {
     if(!c || !interface || role!=1 || !enabled())return;   /* the host's companions are the shared ones */
     if(atomic_flag_test_and_set_explicit(&host_lock,memory_order_acquire))return;
     host_role=role;
-    movement_diag(c,"host");skell_animation_changes(c,"host");
+    movement_diag(c,"host");skell_animation_changes(c,"host");animation_array_watch("host");
     {   /* V357 EXPERIMENT, diagnostic only (Active Members is greyed out for the
            host while a guest is connected; V355: not the session question;
            V356: not the party record's mode getter). native_party_probe =
@@ -1225,7 +1279,7 @@ void xcx_native_companions_tick(Cpu *c,uint64_t controller,uint64_t interface,ui
     if(!c || !controller || !interface || !enabled())return;
     if(atomic_flag_test_and_set_explicit(&guest_lock,memory_order_acquire))return;
     uint64_t now=plat_now_ms();
-    movement_diag(c,"guest");skell_animation_changes(c,"guest");
+    movement_diag(c,"guest");skell_animation_changes(c,"guest");animation_array_watch("guest");
     for(unsigned i=1;i<XCX_PARTY_SLOTS;i++) {
         Received *r=&received[i];
         if(r->fault || i==remote_player_slot || (!r->object && !host_party_join))continue;
