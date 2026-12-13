@@ -104,4 +104,6 @@ int xcx_native_companions_behaviour_move(Cpu *c);
 int xcx_native_companions_skell_event(Cpu *c);   /* V448, read-only */
 int xcx_native_companions_skell_local_event(Cpu *c);   /* V451 */
 int xcx_native_companions_copy_target(Cpu *c);   /* V454 */
+/* Entry hook of the original 0x248b30 (an action object's request post): leaves out a post into a full request list. */
+int xcx_native_companions_request_guard(Cpu *c);
 #endif

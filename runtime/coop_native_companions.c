@@ -471,10 +471,91 @@ static void skell_animation_changes(Cpu *c,const char *side) {
         rt_log("native companions: %s: ridden Skell animation: ms %llu slot %u Skell %u rider %u",side,(unsigned long long)plat_now_ms(),slot,sa,ra);
     }
 }
-/* Read-only (the host's crash of 2026-12-13 in the original's 0x3a714: a follower's animation
-   player answered "has motion N flag F" from an entry of its motion pointer array that held a
-   movement record's unset parameter, 0x3dcdcdcdc, in place of a motion record's address). The
-   animation player is the action part's object's +0x18 (actor +0x1f8 -> +0x20 -> +0x18); its pack
+/* The request list of an action part's object (actor +0x1f8 -> +0x20; a character's is 0x2d20 bytes,
+   made at 0x1f7818). It is a fixed list of 100 requests of 0x28 bytes: node k is at object
+   +0xfa0 + 0x2c*k (node 0 is the list's head, its links are the bytes +0x28 to +0x2a of a node),
+   the stack of free node numbers is the bytes at +0x20fc (entries 1 to 100), the number of free
+   nodes the s32 at +0x2164 and the number of queued requests the u32 at +0x2168. The original's
+   post 0x248b30 (the object's method +0x48, reached through 0x1f8278(part, request)) takes
+   stack[free] and lowers free without a check; only the object's update empties the list
+   (0x2219f0 -> 0x249250), and the part's update 0x1f6d8c leaves that update out while the world's
+   time step is 0.
+
+   The host's crash of 2026-12-13 and the changed animation arrays of the session after it: the
+   host's world was paused (its own menu or map; 55 s and 118 s before the crash, 13 s before the
+   change) while the session went on, and requests were still posted for its two AI followers, more
+   than 100 of them. From the 101st on the post read its node number below the stack, out of the
+   bytes of node 100's request: 0, then 0xff twice (the request's u16 at +0x24) and 0xdc four times
+   (its unset parameter 0xdcdcdcdc at +0x20). Node 220 is object +0x3570 and node 255 is object
+   +0x3b74, both past the end of the object and inside the next heap block, which for these
+   followers was the animation player's array of motion record addresses (object +0x3010): entries
+   174 to 179 and 366 to 371 became request bytes, entry 174 the request's kind 0xa and entry 176
+   its unset parameter with the 3 beside it, 0x3dcdcdcdc, which the original's 0x3a714 then read as
+   a motion record's address. The update after the pause puts the node numbers it frees back on the
+   stack, 220 and 255 among them, so later requests are written into the array again.
+
+   Which caller posts into the paused world is not known yet (the kind 0xa is posted by 0x1982dc,
+   0x1a6d30 and 0x1aa9d4 of the actor's component); in the original a session's world is never
+   paused. Entry hook of 0x248b30: a post that would take a node number
+   outside 1 to 100 is left out, so the list stays at its 100 requests and nothing outside the
+   object is written. The requests left out are of a paused world; the 100 kept are carried out by
+   the first update after it, as the original does with what it queued. Also reported, for telling
+   who posts into a paused world: the posts that find the list half full and more, with the
+   request and the caller. */
+static int request_slot(uint64_t object) {
+    for(unsigned slot=0;slot<XCX_PARTY_SLOTS;slot++) {
+        uint64_t actor=resolve(word(PARTY,0xc+0x14*slot)),part=actor?field(actor,0x1f8):0;
+        if(part && field(part,0x20)==object)return (int)slot;
+    }
+    return -1;
+}
+int xcx_native_companions_request_guard(Cpu *c) {
+    static unsigned left_out,reported;
+    if(!c)return 0;
+    uint64_t object=c->x[0];int32_t free_nodes=0;uint32_t queued=0;uint8_t node=0;
+    if(!rd(object+0x2164,&free_nodes,4) || !rd(object+0x2168,&queued,4))return 0;
+    int room=free_nodes>=1 && free_nodes<=100 && rd(object+0x20fc+(uint64_t)free_nodes,&node,1) && node>=1 && node<=100;
+    if(room && queued<50)return 0;
+    if(room?(reported<120 && (queued==50 || queued==75 || queued==99)):(left_out<8 || !(left_out&1023))) {
+        uint32_t r[10]={0};uint16_t motion=0;(void)rd(c->x[1],r,sizeof r);memcpy(&motion,(unsigned char *)r+0x24,2);
+        if(room)reported++;
+        rt_log("native companions: request list: ms %llu object %llx (party slot %d) holds %u requests, %d free: a request of kind %x (%08x %08x %08x %08x %08x %08x %08x %08x motion %x) from main+%llx is %s",
+            (unsigned long long)plat_now_ms(),(unsigned long long)object,request_slot(object),queued,free_nodes,r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7],r[8],motion,
+            (unsigned long long)(c->x[30]-MOD_MAIN_BASE),room?"queued as the original does":"left out, the list is full (the original would write past the object)");
+    }
+    if(room)return 0;
+    left_out++;
+    return 1;
+}
+/* Read-only, every update, for every party slot: the request list's counts and its stack of free
+   node numbers (see above). Reported once per object: a list more than half full, and a list
+   whose counts or free node numbers are not the original's (a post has run past the 100 before,
+   and the next ones write outside the object). */
+static void request_list_watch(const char *side) {
+    static struct { uint64_t object;uint32_t most;int bad; } kept[XCX_PARTY_SLOTS];
+    static unsigned lines;
+    if(lines>=200)return;
+    for(unsigned slot=0;slot<XCX_PARTY_SLOTS;slot++) {
+        uint32_t handle=word(PARTY,0xc+0x14*slot);uint64_t actor=resolve(handle),part=actor?field(actor,0x1f8):0;
+        uint64_t object=part?field(part,0x20):0;unsigned char q[0x70];
+        if(!object || field(object,0)!=MAIN(0x1c34c18) || !rd(object+0x20fc,q,sizeof q)){kept[slot].object=0;continue;}
+        if(kept[slot].object!=object){kept[slot].object=object;kept[slot].most=49;kept[slot].bad=0;}
+        int32_t free_nodes;uint32_t queued;memcpy(&free_nodes,q+0x68,4);memcpy(&queued,q+0x6c,4);
+        int bad=free_nodes<0 || free_nodes>100 || queued+(uint32_t)free_nodes!=100;unsigned wrong=0,at=0;
+        for(int k=1;!bad && k<=free_nodes;k++)if(q[k]<1 || q[k]>100){if(!wrong)at=(unsigned)k;wrong++;}
+        if((bad || wrong) && !kept[slot].bad) {
+            kept[slot].bad=1;lines++;
+            rt_log("native companions: %s: request list watch: ms %llu slot %u character %08x object %llx: %u requests, %d free, %u free node numbers outside 1 to 100 (the first at %u is %u): the list has been overrun",
+                side,(unsigned long long)plat_now_ms(),slot,handle,(unsigned long long)object,queued,free_nodes,wrong,at,wrong?q[at]:0u);
+        } else if(!bad && !wrong && queued>kept[slot].most) {
+            kept[slot].most=queued+9;lines++;
+            rt_log("native companions: %s: request list watch: ms %llu slot %u character %08x object %llx: %u requests queued, more than at the last report",
+                side,(unsigned long long)plat_now_ms(),slot,handle,(unsigned long long)object,queued);
+        }
+    }
+}
+/* Read-only (see the request list above: the overrun list of a follower wrote into this array).
+   The animation player is the action part's object's +0x18 (actor +0x1f8 -> +0x20 -> +0x18); its pack
    header is at +0x28 with the count of unnamed motions at +0x1c, and the array of their record
    addresses at +0x58 (0x37240 allocates it, 0x37cc0 fills it, 0x30520 builds the number tables from
    it). Every update, for every party slot: a copy of the array is kept, and a change of an entry
@@ -668,7 +749,7 @@ void xcx_native_companions_publish(Cpu *c,uint64_t interface,unsigned role) {
     if(!c || !interface || role!=1 || !enabled())return;   /* the host's companions are the shared ones */
     if(atomic_flag_test_and_set_explicit(&host_lock,memory_order_acquire))return;
     host_role=role;
-    movement_diag(c,"host");skell_animation_changes(c,"host");animation_array_watch("host");
+    movement_diag(c,"host");skell_animation_changes(c,"host");animation_array_watch("host");request_list_watch("host");
     {   /* V357 EXPERIMENT, diagnostic only (Active Members is greyed out for the
            host while a guest is connected; V355: not the session question;
            V356: not the party record's mode getter). native_party_probe =
@@ -1279,7 +1360,7 @@ void xcx_native_companions_tick(Cpu *c,uint64_t controller,uint64_t interface,ui
     if(!c || !controller || !interface || !enabled())return;
     if(atomic_flag_test_and_set_explicit(&guest_lock,memory_order_acquire))return;
     uint64_t now=plat_now_ms();
-    movement_diag(c,"guest");skell_animation_changes(c,"guest");animation_array_watch("guest");
+    movement_diag(c,"guest");skell_animation_changes(c,"guest");animation_array_watch("guest");request_list_watch("guest");
     for(unsigned i=1;i<XCX_PARTY_SLOTS;i++) {
         Received *r=&received[i];
         if(r->fault || i==remote_player_slot || (!r->object && !host_party_join))continue;

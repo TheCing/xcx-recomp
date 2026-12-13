@@ -207,3 +207,38 @@ On the guest's computer, with the host's Tailscale address (`tailscale ip -4` on
   travel, `<n> skell <x> <y> <z>` the same into the Skell, `<n> jump <id>` the game's fast travel to a skip-travel
   id (1 is the BLADE Barracks, 3 the Central Industrial District), `<n> stuck` holds the next close so that the
   15 s watchdog ends it.
+
+### Between two homes
+
+The first test between two households (2026-12-13, about three hours): the host's PC shared with the guest's
+tailnet through Tailscale device sharing, the guest built with `Play Co-op Online.cmd` from the branch's Download
+ZIP, keyboard and mouse on the guest. The connection went through a Tailscale relay (DERP) at a 40 to 60 ms round
+trip, with short "contact interrupted" and "restored" gaps that recovered by themselves.
+
+- A shared device is not reachable by default. The host's tailnet policy has to let the sharee in, for example a
+  grant from `autogroup:shared` to the host's address on UDP 27880; without it the guest's window shows "Link: no
+  answer". `Send Co-op Logs.cmd` (`tools/coop/send_logs.ps1`) packs the newest logs and crash report into a zip on
+  the Desktop for a player to send.
+- Worked: the join, shared enemies and battles, riding Skells side by side at speed, End and Connect Again.
+- Opening the map or a menu stalled the guest's game for 3.5 to 4 s, and once for 50 s, long enough for the host
+  to end the session (30 s without contact). The co-op build's layout-pane trace (`XCX_BUILD_OPENING_TRACE`,
+  `coop_native_enemy_spawn_observe.c`) wrote a line for every pane resource and every wrapper release, two thirds
+  of a 360,000-line log, on a disk that was slow to take them. Both lines now write the first 64 and then a count
+  (opening_resource, and the wrapper release in the same file).
+- Interiors. As above, a session is for two players in the overworld: one player in an interior desynchronizes the
+  two games until both are outside again.
+- The guest's enemies stopped for good after a while, most surely after following the host's fast travel: once
+  the host removed an enemy before the guest's copy of it was ready, that slot waited for "ready" forever, the
+  original had already taken the actor off its remote-enemy list, and the count check before every creation
+  (`coop_native_enemy_receive.c` creation_capacity) refused every later copy until End and Connect Again. A copy
+  that is not ready now ends with the host's removal like a ready one (remote_dead). Checked on one PC: after a
+  follow, 38 copies were created and all 38 became ready.
+- The host's Skell was gone for the guest after it had been destroyed and repaired in the Barracks: the host's
+  Skell object kept carrying the destroyed Skell's record, because the receiver's comparison of two records does
+  not look at the wreck state (+0x3f9), and the original builds no Skell from a record that has it set. A change of
+  the wreck state now stores the record too (`coop_native_skell.c` record_refresh). Not yet checked in a run.
+- The host crashed once, and another time two AI followers' animation arrays were overwritten, after the host's
+  world had stood paused (menu or map) for 13 s to 2 minutes while the session went on. An action object's request
+  list has 100 entries, its push (main+0x248b30) has no bounds check, and a paused world does not drain it; the
+  101st request wrote past the object into the array behind it. The push now leaves out a request that finds the
+  list full (`coop_native_companions.c` xcx_native_companions_request_guard) and logs who posts it.

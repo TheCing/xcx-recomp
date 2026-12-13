@@ -308,6 +308,11 @@ CONTRACTS += ((BASE + 0x38f480, BASE + 0x38f480, BASE + 0x38f5a0), (BASE + 0x38e
 # V454: the set-target routine, for the behaviour request receiver's call on a received follower's Skell (runtime/coop_native_companions.c, xcx_native_companions_copy_target). In every build.
 SESSION_SERVICE_SITES[BASE + 0x1ef3fc] = ('xcx_native_companions_copy_target', 'coop_native_companions.h')
 CONTRACTS += ((BASE + 0x1ef3fc, BASE + 0x1ef3fc, BASE + 0x1ef5fc),)
+# The push onto an action object's 100-entry request list (main+0x248b30) has no bounds check, and a paused world
+# never drains the list while the session keeps posting to it: the 101st request wrote past the object into a
+# follower's animation array (coop_native_companions.c xcx_native_companions_request_guard).
+SESSION_SERVICE_SITES[BASE + 0x248b30] = ('xcx_native_companions_request_guard', 'coop_native_companions.h')
+CONTRACTS += ((BASE + 0x248b30, BASE + 0x248b30, BASE + 0x248b9c),)
 # V411 read-only, trace builds only: the animation play routine, for party members' network copies.
 if not OPENING_TRACE:
     SESSION_SERVICE_SITES[BASE + 0x331e0] = ('xcx_native_anim_play_observe', 'coop_native_enemy_spawn_observe.h')
@@ -443,3 +448,4 @@ if OPENING_TRACE:
     WORDS.update({10680172: 2847833085, 10692644: 4229697512, 10681024: 2847767549, 10681508: 2847833085, 10690080: 3506553855})
 # V384 pane resource hold.
 WORDS.update({0x914fa0: 0xa9be7bfd, 0xa2fac0: 0xa9bd7bfd})
+WORDS.update({0x248b30: 0xb9a16408})
