@@ -187,7 +187,9 @@ if ($Online) {
     $mine=if ($Online -eq 'host') {$HostPad} else {$GuestPad}
     if (!$mine) { $mine=@(@($pads | Where-Object { $_.path -like 'XInput#*' }) + $pads)[0].path }
     if (!$mine) {
-        if (!$NoControllerCheck -and !$PrepareOnly) { throw 'Connect a controller before starting, or pass -NoControllerCheck.' }
+        # Online there is one game on this computer, so its keyboard and mouse (runtime/input_win.c) are enough to
+        # play; a controller connected later is taken up by pad_device = auto.
+        Write-Host 'No controller connected: play with keyboard and mouse, or connect one (the game takes it up).' -ForegroundColor Yellow
         $mine='auto'
     }
     if ($Online -eq 'host') { $HostPad=$mine } else { $GuestPad=$mine }
