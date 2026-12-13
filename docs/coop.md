@@ -123,15 +123,21 @@ On the guest's computer, with the host's Tailscale address (`tailscale ip -4` on
 
 - The host listens on UDP 27880 (`-Port` changes it on both sides; the guest writes it as `-Peer <address>:<port>`).
   Windows asks the first time whether `xcx.exe` may accept connections. Over Tailscale nothing needs forwarding.
-- Each player loads a save and presses Begin Online Co-op once in the world. The small window then shows the link's
-  state, and End Online Co-op ends the session (each game goes on single-player).
+- The game's own Online menu begins and ends the session; online play opens no small window. Each player loads a
+  save and, in the world, opens Online > Connect to Server (the game also opens that Squad Select screen by itself
+  right after a load). The host picks Create Private Squad, the guest Play in Private Squad and types anything in its
+  box (the address and the password still come from the launcher). Each then sees the game's details screen, whose
+  status reads waiting (the host), linked, then 2 / 2 once both players are in the session; Start Game returns to
+  the world. While joined, Connect to Server is greyed out (the game counts the player as connected) and Change Squad
+  opens Squad Select; Play in Private Squad there shows the in-squad screen, whose Leave Squad ends the session. See
+  "The Online menu" below.
 - The link is DTLS 1.2 with EC J-PAKE through Mbed TLS (`deps/mbedtls`, `native_net_link = dtls`): a password-
   authenticated exchange, so neither a recorded handshake nor someone answering in the host's place can test password
   guesses offline. `-Link cng` selects the mod's first link (P-256 ECDH and AES-256-GCM through Windows CNG) for a
   build without Mbed TLS, where whoever answers the guest's call can test guesses offline. Both computers must use
   the same link.
-- Ending and joining again. End Online Co-op ends the session on both games; each rebuilds its own party and world
-  and plays on single-player. Connect Again in the same window starts another session in the same two games (the host
+- Ending and joining again. Leave Squad ends the session on both games; each rebuilds its own party and world
+  and plays on single-player. Choosing the card again starts another session in the same two games (the host
   listens, the guest calls; `coop_native_session.c` after_session puts the co-op modules back as they were before the
   first session, `runtime/session_state.c`). When the other game closes or the connection is gone for 30 seconds the
   session ends the same way, and the game is ready for the next one at once: a guest that restarts its game joins the
@@ -207,6 +213,36 @@ On the guest's computer, with the host's Tailscale address (`tailscale ip -4` on
   travel, `<n> skell <x> <y> <z>` the same into the Skell, `<n> jump <id>` the game's fast travel to a skip-travel
   id (1 is the BLADE Barracks, 3 the Central Industrial District), `<n> stuck` holds the next close so that the
   15 s watchdog ends it.
+
+### The Online menu
+
+Co-op registers as the Online add-on of WarpedEdge's squad screen hooks (`runtime/coop_squad_screen.c`,
+[docs/sim-online/coop.md](sim-online/coop.md), "The registration call") when the game plays online co-op
+(`native_net = online`), and the launcher sets `online_mode = coop`, which routes Create Private Squad and Play in
+Private Squad to it. What each part does:
+
+- Create Private Squad (the host) and Play in Private Squad (the guest) give the opening permission that the launcher's
+  connect file gave before (`coop_native_session.c` xcx_opening_offline_tick), and allow a new session after a Leave.
+  The wrong card for the role answers with the game's failure window and our words.
+- The host's details screen opens at once. The guest's join waits for the link to the host: it is answered when the
+  link is up, refused with our words when the host refuses the password, and the game gives up after 20 s. A join
+  that gives up counts as a Leave.
+- Leave Squad ends the session the ordinary way (`close_request`) and no new session starts until a card is chosen
+  again (`online_disconnected`), as after the launcher's old End button. The other game sees the peer close and
+  listens or calls again by itself.
+- After a session ends, the world rebuild waits for the player to stand in the world, not in a menu. A card chosen
+  before the rebuild has finished is answered at once with "The last session is still ending", instead of a join
+  that waits 20 s for nothing.
+- While both players are in the session, `online_ext_session(1)` tells the Online routing so, which enables Change
+  Squad, Player List and Rankings (WarpedEdge's answer table rows) and makes Play in Private Squad open the in-squad
+  screen.
+
+The state lives in `coop_squad_screen.c` and not in a `coop_native_*.c` file, because those files' static variables
+are put back after every session (`runtime/session_state.c`) and the player's choice has to outlive the session it
+ended. Tested on one computer (host and guest over 127.0.0.1): start from the cards, Leave Squad from the guest, join
+again; both games reached 2 players each time. Not yet tried: Player List and Rankings while joined, the host
+leaving, two computers. What is typed into Play in Private Squad is not used yet: the next step is the host's address
+there in place of the launcher's question.
 
 ### Between two homes
 

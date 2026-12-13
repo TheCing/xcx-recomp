@@ -255,7 +255,8 @@ foreach ($role in $here) {
     $run=Join-Path $CoopDir $role
     $netLines=''
     if ($Online) {
-        $netLines="native_net = online`r`nnative_net_link = $Link`r`nnative_net_control = $control"
+        # Online mode Co-op: the game's Online menu begins and ends the session too (runtime/coop_squad_screen.c).
+        $netLines="native_net = online`r`nnative_net_link = $Link`r`nnative_net_control = $control`r`nonline_mode = coop"
         if ($role -eq 'host') { $netLines+="`r`nnative_net_bind = 0.0.0.0:$Port" } else { $netLines+="`r`nnative_net_peer = $peerEndpoint" }
     }
     $device=if ($role -eq 'host') {$HostPad} else {$GuestPad}
@@ -342,7 +343,10 @@ try {
     foreach ($name in $keep.Keys) { Set-Item -LiteralPath ('Env:'+$name) -Value $keep[$name] }
 }
 if ($Online) {
-    Write-Host "Online co-op as the ${Online}. Load your save; when your player is in the world, press ""Begin Online Co-op""."
+    # The game's own Online menu begins and ends the session (runtime/coop_squad_screen.c), so online play opens no
+    # small window.
+    $card=if ($Online -eq 'host') {'Create Private Squad'} else {'Play in Private Squad (type anything in the box)'}
+    Write-Host "Online co-op as the ${Online}. Load your save; in the world, open the main menu: Online > Connect to Server > $card."
     if ($Online -eq 'host') { Write-Host "The guest calls this computer on UDP port $Port. Allow xcx.exe through the firewall if Windows asks." }
 } else {
     $where=if ($SplitScreen) { @('top half','bottom half') } else { @('left window','right window') }
@@ -390,36 +394,15 @@ $begin.Text='Begin Split-Screen Co-op'; $begin.SetBounds(30,38,250,36); $begin.E
 $form.Controls.Add($status); $form.Controls.Add($begin)
 $begin.Add_Click({
     $begin.Enabled=$false
-    if ((Test-BothReady) -and (Start-Coop)) { if ($Online) { $script:begun=$true; $begin.Visible=$false; $disconnect.Visible=$true } else { $form.Hide() } }
+    if ((Test-BothReady) -and (Start-Coop)) { $form.Hide() }
     else { $status.Text='Not ready yet.' } })
-if (-not $AutoBegin) { $form.Show() }
+if (-not $AutoBegin -and -not $Online) { $form.Show() }
 $begun=$false; $failed=$false; $linkState=''
-$disconnect=New-Object System.Windows.Forms.Button
-$disconnect.Text='End Online Co-op'; $disconnect.SetBounds(30,38,250,36); $disconnect.Visible=$false
-$form.Controls.Add($disconnect)
-# End writes "disconnect=1" to the control file: the game ends the session and stays offline. Connect Again empties
-# the file, and the game starts another session (the host listens, the guest calls again).
-$disconnect.Add_Click({
-    if ($disconnect.Text -eq 'End Online Co-op') {
-        Set-Content -LiteralPath $control -Value 'disconnect=1'; $disconnect.Text='Connect Again'
-    } else {
-        Set-Content -LiteralPath $control -Value ''; $disconnect.Text='End Online Co-op'; $script:linkState='starting again'
-    } })
-if ($Online) {
-    $begin.Text='Begin Online Co-op'
-    $status.Text='Waiting for your player to enter the world.'
-}
 while (@($roles | Where-Object { !$_.done }).Count) {
     if ($AutoBegin) { if (-not $begun -and (Test-BothReady)) { $begun=Start-Coop } }
-    elseif ($form.Visible -and $begun) {
-        [void](Test-BothReady)   # reads the link's state from the log
-        $status.Text=if ($linkState) {"Link: $linkState"} elseif ($Online -eq 'host') {'Waiting for the guest...'} else {'Calling the host...'}
-        [void][XcxCoop.Native]::RaiseWithoutFocus($form.Handle)
-        [System.Windows.Forms.Application]::DoEvents()
-    }
     elseif ($form.Visible) {
         $begin.Enabled=Test-BothReady
-        $status.Text=if ($begin.Enabled) {if ($Online) {'Ready.'} else {'Both players are ready.'}} elseif (@($roles | Where-Object { $_.process.HasExited }).Count) {'A game closed before co-op started.'} elseif ($Online) {'Waiting for your player to enter the world.'} else {'Waiting for both players to enter the world.'}
+        $status.Text=if ($begin.Enabled) {'Both players are ready.'} elseif (@($roles | Where-Object { $_.process.HasExited }).Count) {'A game closed before co-op started.'} else {'Waiting for both players to enter the world.'}
         [void][XcxCoop.Native]::RaiseWithoutFocus($form.Handle)
         [System.Windows.Forms.Application]::DoEvents()
     }

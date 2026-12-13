@@ -27,6 +27,7 @@
 #include "coop_native_admission.h"
 #include "coop_area_gate.h"
 #include "coop_native_clock_guard.h"
+#include "coop_squad_screen.h"
 #include "cfg.h"
 #include "host.h"
 #include "layout.h"
@@ -572,8 +573,9 @@ void xcx_opening_offline_tick(Cpu *c, uint64_t controller) {
     if (ready) {
         const char *path = getenv("XCX_OPENING_CONNECT_FILE");
         FILE *permission = path && *path ? fopen(path, "rb") : NULL;
-        if (permission) {
-            fclose(permission);
+        /* The launcher's connect file, or the player's card on the game's own squad screen (coop_squad_screen.c). */
+        if (permission || xcx_coop_squad_begun()) {
+            if (permission) fclose(permission);
             atomic_store_explicit(&opening_permission, 1, memory_order_release);
             rt_log("opening offline: role %u activating multiplayer", live.role);
         }
@@ -587,8 +589,10 @@ void xcx_opening_offline_tick(Cpu *c, uint64_t controller) {
    rebuilds the world, which creates every member and Skell from those records. Nothing of the other game is
    copied or kept. Split-screen keeps its behaviour (the session's own slot restore only). */
 static struct { unsigned stage,waiting_logged,transition; uint64_t since,checked; } after;
-/* 1 while the launcher's control file says the player ended online co-op ("Disconnect"). */
+/* 1 while the launcher's control file says the player ended online co-op ("Disconnect"), or since the player left
+   on the game's own details screen and has not chosen a card again (coop_squad_screen.c). */
 static int online_disconnected(void) {
+    if(xcx_coop_squad_left())return 1;
     const char *path=cfg_get("XCX_NATIVE_NET_CONTROL");
     FILE *file=path && *path?fopen(path,"rb"):NULL;if(!file)return 0;
     char text[512];size_t n=fread(text,1,sizeof text-1,file);fclose(file);text[n]=0;
@@ -677,7 +681,12 @@ done:
 }
 void rt_coop_native_session_tick(Cpu *c,uint64_t subject,unsigned kind) {
     if(!live.enabled || kind!=1 || live.quarantined)return;
-    if(live.closed){if(online.enabled)after_session(c,subject);return;}
+    if(live.closed){if(online.enabled){
+        /* online.state is still the ended session's link (it is put back with the modules' state): a join chosen
+           now is answered by the next session's link, not this one */
+        after_session(c,subject);
+        /* until the world is rebuilt (stage 3), no new session can begin: a card chosen meanwhile is refused */
+        xcx_coop_squad_progress(XCX_NATIVE_NET_IDLE,0,0,after.stage<3);}return;}
     if(atomic_flag_test_and_set_explicit(&busy,memory_order_acquire))return;
     if(!boundary(c,subject))goto done;
     uint64_t now=plat_now_ms(),tid=plat_thread_id();
@@ -730,6 +739,8 @@ void rt_coop_native_session_tick(Cpu *c,uint64_t subject,unsigned kind) {
     }
     if(live.close_ms && now-live.begin_ms>=live.close_ms)close_request("bounded test close requested");
     if(online.enabled && !live.closing && live.transport)online_control(now);
+    if(online.enabled && !live.closing && live.transport && xcx_coop_squad_take_leave())
+        close_request("the player left on the details screen");
     if(!live.closing && !xcx_native_session_transport_poll(live.transport))
         close_request(xcx_native_session_transport_last_failure(live.transport));
     if(online.enabled && live.transport)online_status(now);
@@ -842,6 +853,7 @@ void rt_coop_native_session_tick(Cpu *c,uint64_t subject,unsigned kind) {
     XcxNativeSessionStatus s={0};XcxLocalBackendStatus b={0};XcxLocalGsmStatus gsm={0};
     (void)xcx_native_session_start_status(c,&s);(void)xcx_local_backend_status(&b);
     if(live.gsm_created)(void)xcx_local_gsm_status(&gsm);
+    if(online.enabled)xcx_coop_squad_progress(online.state,s.participant_count,!live.closing,0);
     if(s.faulted || b.faulted || gsm.faulted) {
         if(!live.closing)rt_log("native session: fault owners start %u backend %u messaging %u",
                                s.faulted,b.faulted,gsm.faulted);

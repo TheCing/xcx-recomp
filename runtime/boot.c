@@ -31,6 +31,7 @@
 #include "vk.h"
 #include "platform/platform.h"
 #include "coop_native_session.h"
+#include "coop_squad_screen.h"
 
 #define SYM_INIT_START "_ZN2nn4init5StartEmmPFvvES2_S2_"
 // main: return addresses of nnMain's SetFocusHandlingMode call (1.2.1 from this port's analysis of main; 1.4.3 from
@@ -538,6 +539,7 @@ void rt_boot(void) {
     ldr_load(rt_config()->exefs);
     rt_patches_init();
     rt_dawn_dusk_init();
+    rt_coop_squad_screen_register();   // online co-op registers as the Online add-on before the Online mode applies
     sim_online_init();   // host functions on the patch page before the seal below (sim_online.c)
     rt_native_ui_route_fixed();   // the Online mode is applied: who owns the squad screen cards is fixed (native_ui_adapter.c)
     rt_aniso_init();
