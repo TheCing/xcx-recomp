@@ -706,9 +706,17 @@ int xcx_opening_wrapper_release(Cpu *c) {
         rd(resource, &header, sizeof header) && header == 0x4448414c &&
         rd(wrapper + 0x30, &handle, sizeof handle) &&
         rd(handle + 8, &refs, sizeof refs)) {
-        rt_log("opening wrapper release: pane %llx resource %llx handle %llx references %u",
-               (unsigned long long)pane, (unsigned long long)resource,
-               (unsigned long long)handle, refs);
+        // Every menu or map that opens or closes releases thousands of these wrappers; a line for each one made
+        // a guest's log mostly this line and stalled a slow disk for seconds at a time, so only the first few are
+        // written and after that a count (the same budget as opening_resource's ordinary pane events).
+        static atomic_uint releases;
+        unsigned n = atomic_fetch_add(&releases, 1) + 1;
+        if (n <= OPENING_ROUTINE_LINES)
+            rt_log("opening wrapper release: pane %llx resource %llx handle %llx references %u",
+                   (unsigned long long)pane, (unsigned long long)resource,
+                   (unsigned long long)handle, refs);
+        else if (!(n % 50000))
+            rt_log("opening wrapper release: %u so far (the first %u logged)", n, OPENING_ROUTINE_LINES);
     }
     return 0;
 }
