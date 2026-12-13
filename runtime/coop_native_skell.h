@@ -56,6 +56,15 @@ static inline int xcx_native_skell_appearance_changed(int parts_equal,int equipm
     return !parts_equal || !equipment_equal || !colours_equal || carried[0x3f4]!=current[0x3f4] ||
            memcmp(carried+0x3f6,current+0x3f6,2)!=0;
 }
+/* Pure: 1 when the two records differ in the Skell's wreck state, the byte at
+   +0x3f9: 0 usable, 1 or 2 destroyed (written by 0x33e4c4 when the Skell is
+   destroyed, together with the insurance count at +0x3f8). The original
+   builds no Skell actor for a slot whose record has it set (0xf44a0 and
+   0x12c150, both through the test 0x33e598), and the receiver's comparison
+   above does not look at it. */
+static inline int xcx_native_skell_wreck_state_changed(const unsigned char *carried,const unsigned char *current) {
+    return carried[0x3f9]!=current[0x3f9];
+}
 /* V261: what the other game last reported about its own player (riding or on
    foot); the riding restore after a world reset follows it. */
 void xcx_native_skell_teammate_riding(int riding);

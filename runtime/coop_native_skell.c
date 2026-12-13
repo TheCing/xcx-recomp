@@ -157,6 +157,7 @@ static struct { uint64_t object,control,id; uint16_t state,flags; uint32_t poste
     int sender_slot,sender_known;                    /* V332: the party slot the object has on its owner's game */
     uint64_t mismatch_ms,reconcile_next;unsigned reconciles;uint8_t reconcile_wanted;   /* V332: riding_reconcile */
     unsigned parked_updates,parked_calls;uint32_t parked_handle;   /* V433: a ridden Skell that stays in the parked animation */
+    uint8_t wreck,wreck_known;   /* diagnostic: the wreck state last read in the record the object carries */
     } remote[4];            /* V311: the other player's Skell and one per companion of its party */
 static unsigned remote_count;
 /* V458 (user's V457 session native-manual-v457-recording-20261127-223645515-43836:
@@ -986,6 +987,20 @@ static void remote_update(Cpu *c,uint64_t interface) {
                 (unsigned long long)remote[i].id,state,flags,posted,second,second_posted,(int)(int8_t)(field(o,0x1d8)&0xff),may_fly);
         }
         remote[i].state=state;remote[i].flags=flags;remote[i].posted=posted;remote[i].second=second;remote[i].second_posted=second_posted;
+        {   /* Diagnostic, logged when the value changes: the wreck state in the
+               record this object carries (object +0x218, record +0x3f9; see
+               record_refresh). While it is not 0 the original builds no Skell
+               actor for the slot, whatever creation event is posted. */
+            uint8_t wreck=0;
+            if(rd(o+0x218+0x3f9,&wreck,1) && (!remote[i].wreck_known || wreck!=remote[i].wreck)) {
+                if(remote[i].wreck_known || wreck)
+                    rt_log("native skell: remote Skell %llx: the record it carries has wreck state %u (object +0x611, was %u): %s",
+                        (unsigned long long)remote[i].id,(unsigned)wreck,remote[i].wreck_known?(unsigned)remote[i].wreck:0u,
+                        wreck?"its owner's Skell is destroyed, the original builds no Skell actor for the slot until the owner sends a repaired record"
+                             :"repaired; the record's appearance revision makes the original build the Skell again (creation command 4)");
+                remote[i].wreck=wreck;remote[i].wreck_known=1;
+            }
+        }
         retire_displaced(c,o);
         /* V332: the restore belongs to the object mapped to the other player's
            slot; with companions that is no longer always the first one. */
@@ -1209,7 +1224,27 @@ static void record_refresh(Cpu *c) {
     int parts=(int)(call(c,MAIN(0x461ad0),2,old_record+0x24,new_record+0x24,0)&1),
         equipment=(int)(call(c,MAIN(0x461bc0),2,old_record+0x22c,new_record+0x22c,0)&1),
         colours=(int)(call(c,MAIN(0x461cac),2,old_record+0x364,new_record+0x364,0)&1);
-    if(!xcx_native_skell_appearance_changed(parts,equipment,colours,carried,record)) {
+    /* Online session of 2026-12-13 (guest log 20261213-033002-guest.log, host
+       log 20261213-040231-host.log): the host's Skell was destroyed in a
+       fight (death event 0x2f of the Skell's id on the guest), the host had
+       it repaired in the Barracks and came out with it, and the guest never
+       got a Skell actor for the host's slot again, although its object's
+       update posted the creation event three times ("creation event
+       requested again", then twice "state 1 ... posted 1" after the owner's
+       state 2); the host then rode a Skell the guest did not have. The local
+       Skell object still carried the record of the destroyed Skell: this
+       function logged "1 other byte(s) differ, the first at +0x3f9 (01 ->
+       00)" at each of the host's world resets after the repair and kept the
+       record, because the receiver's comparison calls the two the same
+       Skell. +0x3f9 is the wreck state, and the original builds no Skell
+       actor for a slot whose record has it set (0xf44a0 at 0xf44f8, 0x12c150
+       at 0x12c59c; the creation event stores the object's record for the
+       slot first, 0x4617ec at 0x4619bc). So a change of that byte is stored
+       too. The receiver has no Skell actor in the slot then, and its creation
+       command 4 stores the record and builds the Skell (0x4618bc finds no
+       actor -> 0x46194c). */
+    int wreck=xcx_native_skell_wreck_state_changed(carried,record);
+    if(!wreck && !xcx_native_skell_appearance_changed(parts,equipment,colours,carried,record)) {
         unsigned first=0x24,count=0;
         for(unsigned i=0x24;i<0x400;i++)if(carried[i]!=record[i]){if(!count)first=i;count++;}
         rt_log("native skell: own Skell record after world reset %u: same Skell by the original receiver's comparison (0x461ad0 %d, 0x461bc0 %d, 0x461cac %d, +0x3f4, frame %u); %u other byte(s) differ, the first at +0x%x (%02x -> %02x); the local Skell object keeps its record, no appearance revision raised",
@@ -1220,8 +1255,9 @@ static void record_refresh(Cpu *c) {
     unsigned may_fly=(unsigned)(call(c,MAIN(0x173ac4),1,0,0,0)&1);
     (void)call3(c,MAIN(0x4380b8),local.object,(uint64_t)(uintptr_t)record,may_fly);
     (void)rd(local.object+0x618,&after,1);
-    rt_log("native skell: own Skell record after world reset %u: changed (record word +0x3f6 %u -> %u); stored in the local Skell object %llx by the original setter 0x4380b8, appearance revision %u -> %u, may fly %u",
-        world_resets,(unsigned)frame_before,(unsigned)frame_now,(unsigned long long)local.id,before,after,may_fly);
+    rt_log("native skell: own Skell record after world reset %u: changed (record word +0x3f6 %u -> %u, wreck state +0x3f9 %u -> %u%s); stored in the local Skell object %llx by the original setter 0x4380b8, appearance revision %u -> %u, may fly %u",
+        world_resets,(unsigned)frame_before,(unsigned)frame_now,(unsigned)carried[0x3f9],(unsigned)record[0x3f9],
+        wreck?", the reason for storing it":"",(unsigned long long)local.id,before,after,may_fly);
 }
 void xcx_native_skell_publish(Cpu *c,uint64_t interface,unsigned role) {
     if(!c || c!=kern_cpu() || !xcx_native_opaque_enabled() || (role!=1 && role!=2) ||
