@@ -4,6 +4,7 @@
    the session is going. */
 #ifndef XCX_COOP_SQUAD_SCREEN_H
 #define XCX_COOP_SQUAD_SCREEN_H
+#include <stddef.h>
 
 /* At start, before the Online mode is applied (rt_boot, before sim_online_init): registers co-op as the Online
    add-on when this game plays online co-op (native_net = online, native_session host or guest). */
@@ -16,6 +17,9 @@ int xcx_coop_squad_begun(void);
 int xcx_coop_squad_left(void);
 /* 1 once for each Leave: the session thread closes the session. */
 int xcx_coop_squad_take_leave(void);
+/* The host's address the guest typed into Play in Private Squad, once for each one typed: 1 with "a.b.c.d:port" in
+   text when another came since *generation (which is then updated), 0 when none did. */
+int xcx_coop_squad_peer(unsigned *generation, char *text, size_t size);
 /* The session thread, each controller tick while online co-op is on: the link's state (XCX_NATIVE_NET_*), the
    session's participant count, whether the session is open (not closing or closed) and whether an ended session
    is still being undone (its world not rebuilt yet: no new session can begin). */

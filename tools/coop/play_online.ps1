@@ -1,12 +1,12 @@
 # Online co-op for a player who installed with XCX-Setup and unpacked this branch from GitHub's Download ZIP: nothing
-# to type but the host's address and the password. "Play Co-op Online.cmd" in the folder's top level starts it.
+# to type but the password here (the guest types the host's address in the game). "Play Co-op Online.cmd" in the folder's top level starts it.
 #
 # 1. Finds the game folder (the one XCX-Setup last installed, %APPDATA%\XCX Recomp\setup.json "dest") and the
 #    XCX-Setup folder (searched in the usual places), and asks with a folder window for whichever it cannot find.
 # 2. Builds the co-op game from that install (tools/dev_build.py --setup --game --coop, as docs/coop.md describes).
 #    The build goes into build\dev of this folder; the game folder and its saves are not changed. After the first
 #    time the build only checks that nothing changed.
-# 3. Asks whether this computer hosts or joins, and for the host's address, and starts tools/coop/play_coop.ps1,
+# 3. Asks whether this computer hosts or joins, and starts tools/coop/play_coop.ps1,
 #    which asks for the password. The answers but the password are kept in %APPDATA%\XCX Recomp\coop-online.json.
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -73,22 +73,14 @@ if ($LASTEXITCODE -ne 0) {
     Fail "The co-op build failed. Send the newest files of the logs folder under $(Join-Path $repo 'build\dev') to whoever gave you this."
 }
 
-# Host or join, and the host's address.
+# Host or join. The guest types the host's address in the game (Play in Private Squad), where the host's game shows it.
 Write-Host ''
 $roleDefault = if ($saved['role']) { $saved['role'] } else { 'guest' }
 $answer = Read-Host "Join a friend's game (J) or host (H)? [$(if ($roleDefault -eq 'host') {'H'} else {'J'})]"
 $role = switch -Regex ($answer) { '^[hH]' { 'host' } '^[jJ]' { 'guest' } default { $roleDefault } }
-$peer = $saved['peer']
-if ($role -eq 'guest') {
-    $prompt = if ($peer) { "Host's address (their Tailscale IP, 100.x.x.x) [$peer]" } else { "Host's address (their Tailscale IP, 100.x.x.x)" }
-    $typed = "$(Read-Host $prompt)".Trim()
-    if ($typed) { $peer = $typed }
-    if (-not $peer) { Fail 'No host address given; nothing was started.' }
-}
 
 New-Item -ItemType Directory -Force -Path $data | Out-Null
-[ordered]@{ game = $game; setup = $setup; role = $role; peer = $peer } | ConvertTo-Json | Set-Content -LiteralPath $remember -Encoding UTF8
+[ordered]@{ game = $game; setup = $setup; role = $role } | ConvertTo-Json | Set-Content -LiteralPath $remember -Encoding UTF8
 
 $launch = @{ Game = $game; Online = $role }
-if ($role -eq 'guest') { $launch['Peer'] = $peer }
 & (Join-Path $PSScriptRoot 'play_coop.ps1') @launch

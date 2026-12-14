@@ -348,7 +348,7 @@ static int dispatch_packet(void *unused,Cpu *c,uint64_t peer,const void *bytes,s
      native_net_control a file the launcher may write before a connection
                         with corrected "key=" and "peer=" lines.
    Nothing else of the session differs from split-screen. */
-static struct { int enabled; uint64_t control_checked,control_stamp,status_ms; unsigned state,quality_logged,interrupted; } online;
+static struct { int enabled; uint64_t control_checked,control_stamp,status_ms; unsigned state,quality_logged,interrupted,peer_generation; } online;
 static int online_link_enabled(void) { return online.enabled; }
 static int hex_key(const char *text,unsigned char *key) {
     if(!text || strlen(text)!=2*XCX_NATIVE_NET_KEY_BYTES)return 0;
@@ -739,6 +739,14 @@ void rt_coop_native_session_tick(Cpu *c,uint64_t subject,unsigned kind) {
     }
     if(live.close_ms && now-live.begin_ms>=live.close_ms)close_request("bounded test close requested");
     if(online.enabled && !live.closing && live.transport)online_control(now);
+    /* The host's address the guest typed in the game (coop_squad_screen.c). online is put back with the modules'
+       state after a session, so each new session's transport is given it again. */
+    {char typed[32];uint32_t address=0;uint16_t port=0;
+     if(online.enabled && !live.closing && live.transport && xcx_coop_squad_peer(&online.peer_generation,typed,sizeof typed) &&
+        endpoint(typed,&address,&port,1))
+         rt_log("online: the host's address from Play in Private Squad %s",
+             xcx_native_session_transport_online_update(live.transport,NULL,address,port)?"applied":"not applied: a connection exists");
+     memset(typed,0,sizeof typed);}
     if(online.enabled && !live.closing && live.transport && xcx_coop_squad_take_leave())
         close_request("the player left on the details screen");
     if(!live.closing && !xcx_native_session_transport_poll(live.transport))

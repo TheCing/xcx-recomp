@@ -17,8 +17,12 @@
      the add-on's session is on, so the Online menu's rows the squad screen hooks name enable and a later Play
      in Private Squad shows the in-squad screen.
 
-   What is typed into Play in Private Squad is not used yet: the host's address and the password still come
-   from the launcher. The files and buttons of the launcher keep working beside this.
+   The host's address goes through the same screens. The host's details screen shows it as a passcode with
+   hyphens for dots (100-64-0-1, and -port after it when the port is not 27880): the launcher finds it and
+   gives it in native_net_address; the field holds six characters, so the game copies it to the clipboard and
+   the field says so. The guest types it into Play in Private Squad, and the session thread calls the host
+   there (xcx_coop_squad_peer). Text that is no address leaves the launcher's native_net_peer in place, when
+   the launcher gave one. The password still comes from the launcher.
 
    The state here is not in a coop_native_*.c file on purpose: those files' static variables are put back after
    every session (runtime/session_state.c), and what the player chose has to outlive the session it ended. */
@@ -28,6 +32,7 @@
 #include "host.h"
 #include "platform/platform.h"
 #include <stdatomic.h>
+#include <stdio.h>
 #include <string.h>
 
 static int role;                  /* 1 host, 2 guest; 0: not online co-op, nothing registered */
@@ -35,8 +40,15 @@ static atomic_int begun, left, leave_pending;
 static atomic_uint pending_wait;  /* the guest's open join wait, answered from the session thread */
 static atomic_int ext_on;         /* what online_ext_session was last told */
 static atomic_int ending;         /* the last session is still being undone: a card waits for nothing yet */
+static atomic_ullong pending_ms;  /* when that wait began */
 static const char *shown;         /* the status last accepted by the details screen */
 static uint64_t shown_ms;
+/* The host's address the guest typed, as "a.b.c.d:port" for the session thread; peer_generation grows with
+   each one, after the text is written. */
+static char peer_text[32];
+static atomic_uint peer_generation;
+static atomic_flag peer_lock = ATOMIC_FLAG_INIT;
+enum { DEFAULT_PORT = 27880, NO_ANSWER_MS = 18000 };
 
 int xcx_coop_squad_begun(void) { return atomic_load(&begun); }
 int xcx_coop_squad_left(void) { return atomic_load(&left); }
@@ -56,6 +68,36 @@ static int refuse(const char *text) {
     if (!wait || !online_addon_report(wait, ONLINE_ADDON_FAILED, text)) return 0;
     return 2;
 }
+/* An address as the passcode field takes it: four numbers 0 to 255 and an optional port, joined by hyphens.
+   Written as "a.b.c.d:port" into out; 0 when the text is no address. */
+static int typed_address(const char *text, char *out, size_t size) {
+    unsigned part[5], count = 0;
+    const char *p = text;
+    while (count < 5) {
+        unsigned value = 0, digits = 0;
+        while (*p >= '0' && *p <= '9') { value = value * 10 + (unsigned)(*p++ - '0'); if (++digits > 5) return 0; }
+        if (!digits) return 0;
+        part[count++] = value;
+        if (*p != '-') break;
+        p++;
+    }
+    if (*p || count < 4) return 0;
+    for (unsigned i = 0; i < 4; i++) if (part[i] > 255) return 0;
+    unsigned port = count == 5 ? part[4] : DEFAULT_PORT;
+    if (!port || port > 65535) return 0;
+    snprintf(out, size, "%u.%u.%u.%u:%u", part[0], part[1], part[2], part[3], port);
+    return 1;
+}
+int xcx_coop_squad_peer(unsigned *generation, char *text, size_t size) {
+    unsigned now = atomic_load(&peer_generation);
+    if (now == *generation) return 0;
+    while (atomic_flag_test_and_set(&peer_lock)) {}
+    snprintf(text, size, "%s", peer_text);
+    now = atomic_load(&peer_generation);
+    atomic_flag_clear(&peer_lock);
+    *generation = now;
+    return 1;
+}
 /* After a session ends, each game rebuilds its own world (coop_native_session.c after_session), and that waits for
    the player to stand in the world: not in this menu. A card chosen before then would wait the whole 20 s. */
 static const char still_ending[] = "The last session is still ending.\nLeave this menu, wait, then try again.";
@@ -66,7 +108,13 @@ static int create(char *passcode, int cap) {
     if (atomic_load(&ending)) return refuse(still_ending);
     choose("Create Private Squad");
     unsigned wait = online_addon_wait();
-    OnlineAddonDetails details = {.mode = ONLINE_ADDON_MODE_CREATED, .label = "Co-op", .status = atomic_load(&ext_on) ? "2 / 2" : "waiting"};
+    /* The address the launcher found for this computer; no passcode when it gave none or it is not passcode-shaped. */
+    const char *address = cfg_get("XCX_NATIVE_NET_ADDRESS");
+    char check[32];
+    if (!address || !typed_address(address, check, sizeof check)) address = NULL;
+    else snprintf(passcode, (size_t)cap, "%s", address);
+    OnlineAddonDetails details = {.passcode = address, .field = address ? "copied" : NULL, .mode = ONLINE_ADDON_MODE_CREATED,
+                                  .label = "Co-op", .status = atomic_load(&ext_on) ? "2 / 2" : "waiting"};
     if (wait && online_addon_report_details(wait, &details)) return 2;
     return 1;
 }
@@ -74,9 +122,22 @@ static int join(const char *passcode) {
     if (!*passcode && atomic_load(&ext_on)) return 1;   /* the session is up: the in-squad screen */
     if (role != 2) return refuse("This game hosts: choose Create Private Squad.");
     if (atomic_load(&ending)) return refuse(still_ending);
+    char address[32];
+    if (typed_address(passcode, address, sizeof address)) {
+        while (atomic_flag_test_and_set(&peer_lock)) {}
+        snprintf(peer_text, sizeof peer_text, "%s", address);
+        atomic_fetch_add(&peer_generation, 1);
+        atomic_flag_clear(&peer_lock);
+        rt_log("co-op squad screen: the host's address was typed; the session calls it");
+    } else {
+        const char *peer = cfg_get("XCX_NATIVE_NET_PEER");
+        if (!peer || !*peer) return refuse("Type the address the host's screen shows,\nlike 100-64-0-1.");
+        rt_log("co-op squad screen: the typed text is no address; the launcher's host address stays");
+    }
     choose("Play in Private Squad");
     unsigned wait = online_addon_wait();
     if (!wait) return 0;
+    atomic_store(&pending_ms, plat_now_ms());
     atomic_store(&pending_wait, wait);   /* answered by xcx_coop_squad_progress once the link is up */
     return 2;
 }
@@ -101,9 +162,13 @@ void xcx_coop_squad_progress(unsigned link, unsigned participants, int open, int
             OnlineAddonDetails details = {.mode = ONLINE_ADDON_MODE_JOINED, .label = "Co-op", .status = on ? "2 / 2" : "linked"};
             if (online_addon_report_details(wait, &details)) rt_log("co-op squad screen: linked to the host; the join is answered");
         }
-    } else if (wait && link == XCX_NATIVE_NET_REFUSED) {
-        if (atomic_compare_exchange_strong(&pending_wait, &wait, 0))
-            (void)online_addon_report(wait, ONLINE_ADDON_FAILED, "The host refused the password.");
+    } else if (wait && (link == XCX_NATIVE_NET_REFUSED || plat_now_ms() - atomic_load(&pending_ms) >= NO_ANSWER_MS)) {
+        /* Our words before the game's own 20 s failure; the attempt ends as at that timeout, with a leave. */
+        if (atomic_compare_exchange_strong(&pending_wait, &wait, 0)) {
+            (void)online_addon_report(wait, ONLINE_ADDON_FAILED, link == XCX_NATIVE_NET_REFUSED ? "The host refused the password."
+                                                               : "No answer from the host at that address.\nCheck it and the password.");
+            leave();
+        }
     }
     const char *status = !open ? "ended" : on ? "2 / 2" : link == XCX_NATIVE_NET_ESTABLISHED ? "linked"
                        : link == XCX_NATIVE_NET_LISTENING ? "waiting" : "calling";

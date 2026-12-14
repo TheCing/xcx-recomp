@@ -23,8 +23,9 @@
 # -NoControllerCheck  start although fewer than two controllers answer
 # -Online        online co-op: only this computer's game starts, as the host or the guest, and it talks to the other
 #                computer's game over UDP (Tailscale, a LAN, or a forwarded port). Both players use the same -Password.
-# -Peer          the guest's way to the host: the host's address (a Tailscale IP or name, a LAN address), optionally
-#                with :port. The host gives none.
+# -Peer          optional, the guest's way to the host: the host's address (a Tailscale IP or name, a LAN address),
+#                optionally with :port. Without it the guest types the address its host's game shows into Play in
+#                Private Squad (runtime/coop_squad_screen.c). The host gives none.
 # -Password      the password both players agreed on; asked for (not shown) when not given. The game's key and the
 #                session number both come from it, so the two computers need nothing else in common. The key reaches
 #                the game through its environment only and is never written to a file.
@@ -74,7 +75,6 @@ if ($CoopDir -eq $Game -or $CoopDir.StartsWith("$Game\")) { throw '-CoopDir must
 $logs=Join-Path $CoopDir 'logs'
 New-Item -ItemType Directory -Path $logs -Force | Out-Null
 $here=if ($Online) { @($Online) } else { @('host','guest') }   # the roles whose games start on this computer
-if ($Online -eq 'guest' -and !$Peer) { throw '-Online guest needs -Peer: the host''s address.' }
 if ($Online -eq 'host' -and $Peer) { throw '-Peer is for the guest; the host waits for the guest to call.' }
 # Split-screen: no other game may run (two games already need most of the memory). Online: only a game of this
 # role from this folder is in the way, so both roles can be tried on one computer.
@@ -235,7 +235,7 @@ $token=([BitConverter]::ToUInt64([byte[]]$tokenBytes,0)).ToString('x16'); if ($t
 # Online: the guest calls the host's address; a name (Tailscale's MagicDNS, a LAN name) is looked up here, as the
 # game reads digits only.
 $peerEndpoint=''
-if ($Online -eq 'guest') {
+if ($Online -eq 'guest' -and $Peer) {
     $peerHost=$Peer; $peerPort=$Port
     if ($Peer -match '^(.+):(\d{1,5})$') { $peerHost=$Matches[1]; $peerPort=[int]$Matches[2] }
     $address=[Net.IPAddress]::None
@@ -245,6 +245,24 @@ if ($Online -eq 'guest') {
     }
     $peerEndpoint="$($address):$peerPort"
     Write-Host "The host is called at $peerEndpoint"
+}
+# Online: the host's own address, which its game shows on the details screen of Create Private Squad for the guest to
+# type: Tailscale's (100.64.0.0/10), else a LAN address. Dots become hyphens there, as the game's passcode field takes
+# letters, digits and hyphens only; the port follows when it is not the default.
+$hostAddress=''
+if ($Online -eq 'host') {
+    $found=''
+    $tailscale=@((Get-Command tailscale -ErrorAction SilentlyContinue).Source, (Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe')) |
+        Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+    if ($tailscale) { $found="$(& $tailscale ip -4 2>$null | Select-Object -First 1)".Trim() }
+    if ($found -notmatch '^\d+\.\d+\.\d+\.\d+$') {
+        $own=@(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.IPAddress })
+        $found=@($own | Where-Object { $o=[int[]]$_.Split('.'); $o[0] -eq 100 -and $o[1] -ge 64 -and $o[1] -le 127 }) +
+               @($own | Where-Object { $_ -match '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)' }) | Select-Object -First 1
+    }
+    if ($found) {
+        $hostAddress=$found.Replace('.','-'); if ($Port -ne 27880) { $hostAddress+="-$Port" }
+    } else { Write-Host 'No Tailscale or LAN address found: tell the guest your address yourself.' -ForegroundColor Yellow }
 }
 $stamp=Get-Date -Format 'yyyyMMdd-HHmmss'
 $tag=if ($Online) { "$stamp-$Online" } else { $stamp }
@@ -257,7 +275,8 @@ foreach ($role in $here) {
     if ($Online) {
         # Online mode Co-op: the game's Online menu begins and ends the session too (runtime/coop_squad_screen.c).
         $netLines="native_net = online`r`nnative_net_link = $Link`r`nnative_net_control = $control`r`nonline_mode = coop"
-        if ($role -eq 'host') { $netLines+="`r`nnative_net_bind = 0.0.0.0:$Port" } else { $netLines+="`r`nnative_net_peer = $peerEndpoint" }
+        if ($role -eq 'host') { $netLines+="`r`nnative_net_bind = 0.0.0.0:$Port"; if ($hostAddress) { $netLines+="`r`nnative_net_address = $hostAddress" } }
+        elseif ($peerEndpoint) { $netLines+="`r`nnative_net_peer = $peerEndpoint" }
     }
     $device=if ($role -eq 'host') {$HostPad} else {$GuestPad}
     # An Xbox pad keeps the mod's fixed Xbox layout; any other pad takes its layout from its own button labels.
@@ -345,9 +364,12 @@ try {
 if ($Online) {
     # The game's own Online menu begins and ends the session (runtime/coop_squad_screen.c), so online play opens no
     # small window.
-    $card=if ($Online -eq 'host') {'Create Private Squad'} else {'Play in Private Squad (type anything in the box)'}
+    $card=if ($Online -eq 'host') {'Create Private Squad'} elseif ($peerEndpoint) {'Play in Private Squad (type anything in the box)'} else {'Play in Private Squad, and type the address the host''s screen shows'}
     Write-Host "Online co-op as the ${Online}. Load your save; in the world, open the main menu: Online > Connect to Server > $card."
-    if ($Online -eq 'host') { Write-Host "The guest calls this computer on UDP port $Port. Allow xcx.exe through the firewall if Windows asks." }
+    if ($Online -eq 'host') {
+        Write-Host "The guest calls this computer on UDP port $Port. Allow xcx.exe through the firewall if Windows asks."
+        if ($hostAddress) { Write-Host "Your address for the guest: $hostAddress (your game shows it and copies it when you create the squad)." }
+    }
 } else {
     $where=if ($SplitScreen) { @('top half','bottom half') } else { @('left window','right window') }
     Write-Host "HOST ($($where[0])): $HostPad. GUEST ($($where[1])): $GuestPad."

@@ -108,8 +108,7 @@ The mod is the 0.1.22 tree plus additions. Master is 401 commits past v0.1.22.
 XCX-Setup needs neither git nor the toolchain: unpack the branch's Download ZIP from GitHub and, inside it, run
 `<XCX-Setup>\python\python.exe tools\dev_build.py --setup <XCX-Setup> --game <game folder> --coop`. Or double-click
 `Play Co-op Online.cmd` there (`tools/coop/play_online.ps1`): it finds the game folder XCX-Setup installed last and the
-XCX-Setup folder (or asks for each with a folder window), builds, asks host or join and the host's address, and
-starts the launcher. Checked with XCX-Setup 0.1.23 and no git: the first build took 4 minutes. Both use the same password; the
+XCX-Setup folder (or asks for each with a folder window), builds, asks host or join, and starts the launcher. Checked with XCX-Setup 0.1.23 and no git: the first build took 4 minutes. Both use the same password; the
 launcher turns it into the link's key and the session number (PBKDF2-SHA256), passes the key to the game in its
 environment only, and never writes it to a file.
 
@@ -117,16 +116,21 @@ On the host's computer:
 
     powershell -ExecutionPolicy Bypass -File tools\coop\play_coop.ps1 -Game "<game folder>" -Online host
 
-On the guest's computer, with the host's Tailscale address (`tailscale ip -4` on the host) or its MagicDNS name:
+On the guest's computer:
 
-    powershell -ExecutionPolicy Bypass -File tools\coop\play_coop.ps1 -Game "<game folder>" -Online guest -Peer <address>
+    powershell -ExecutionPolicy Bypass -File tools\coop\play_coop.ps1 -Game "<game folder>" -Online guest
+
+The guest types the host's address into Play in Private Squad (below). `-Peer <address>` still gives it in advance,
+as the host's Tailscale address or MagicDNS name; then what is typed in the game is used only when it is an address.
 
 - The host listens on UDP 27880 (`-Port` changes it on both sides; the guest writes it as `-Peer <address>:<port>`).
   Windows asks the first time whether `xcx.exe` may accept connections. Over Tailscale nothing needs forwarding.
 - The game's own Online menu begins and ends the session; online play opens no small window. Each player loads a
   save and, in the world, opens Online > Connect to Server (the game also opens that Squad Select screen by itself
-  right after a load). The host picks Create Private Squad, the guest Play in Private Squad and types anything in its
-  box (the address and the password still come from the launcher). Each then sees the game's details screen, whose
+  right after a load). The host picks Create Private Squad; its passcode field says "copied" and the clipboard holds
+  the host's address, Tailscale's or a LAN address with hyphens for dots (`100-64-0-1`, the port after another hyphen
+  when it is not 27880), which the launcher also prints. The guest picks Play in Private Squad and types or pastes
+  that address. The password still comes from the launcher. Each then sees the game's details screen, whose
   status reads waiting (the host), linked, then 2 / 2 once both players are in the session; Start Game returns to
   the world. While joined, Connect to Server is greyed out (the game counts the player as connected) and Change Squad
   opens Squad Select; Play in Private Squad there shows the in-squad screen, whose Leave Squad ends the session. See
@@ -224,9 +228,15 @@ Private Squad to it. What each part does:
 - Create Private Squad (the host) and Play in Private Squad (the guest) give the opening permission that the launcher's
   connect file gave before (`coop_native_session.c` xcx_opening_offline_tick), and allow a new session after a Leave.
   The wrong card for the role answers with the game's failure window and our words.
-- The host's details screen opens at once. The guest's join waits for the link to the host: it is answered when the
-  link is up, refused with our words when the host refuses the password, and the game gives up after 20 s. A join
-  that gives up counts as a Leave.
+- The host's details screen opens at once, with the address the launcher found (`native_net_address`) as its
+  passcode. The game's passcode field holds six characters, so it copies a longer passcode to the clipboard and the
+  field shows "copied".
+- The guest's join takes the typed address (four numbers and an optional port, joined by hyphens) and the session
+  thread gives it to the link before the link connects (`coop_native_session.c`, `xcx_coop_squad_peer`); each new
+  session gets it again, since the link's settings are put back with the modules' state. Text that is no address is
+  refused, unless the launcher gave `-Peer`, which then stays. The join is answered when the link is up, refused with
+  our words when the host refuses the password or after 18 s without an answer from that address, and such a
+  failure counts as a Leave.
 - Leave Squad ends the session the ordinary way (`close_request`) and no new session starts until a card is chosen
   again (`online_disconnected`), as after the launcher's old End button. The other game sees the peer close and
   listens or calls again by itself.
@@ -239,10 +249,10 @@ Private Squad to it. What each part does:
 
 The state lives in `coop_squad_screen.c` and not in a `coop_native_*.c` file, because those files' static variables
 are put back after every session (`runtime/session_state.c`) and the player's choice has to outlive the session it
-ended. Tested on one computer (host and guest over 127.0.0.1): start from the cards, Leave Squad from the guest, join
-again; both games reached 2 players each time. Not yet tried: Player List and Rankings while joined, the host
-leaving, two computers. What is typed into Play in Private Squad is not used yet: the next step is the host's address
-there in place of the launcher's question.
+ended. Tested on one computer: start from the cards, Leave Squad from the guest, join again (over 127.0.0.1); and the
+guest given no address, pasting the one the host's screen copied (the computer's own Tailscale address). Both games
+reached 2 players each time. Not yet tried: Player List and Rankings while joined, the host leaving, a wrong address,
+two computers.
 
 ### Between two homes
 
