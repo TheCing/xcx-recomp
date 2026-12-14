@@ -100,6 +100,21 @@ The mod is the 0.1.22 tree plus additions. Master is 401 commits past v0.1.22.
    games close a session the ordinary way, also during a battle, in a Skell, in an interior and right after a
    world change (see "Ending and joining again"). Next: a session that starts while a player is in an interior
    (today it waits until both are back in the overworld), and a way to meet without a VPN (rendezvous or relay).
+4. **From playing online** (the first two-PC sessions, December 2026), in the order planned:
+   - **Other players on the map.** Each human player shown on the minimap and the map screen with the game's own
+     player arrow, turned with their facing and recolored per player. The minimap part is done (see "The other
+     players on the minimap" below); the map screen draws no party members yet.
+   - **Return to Skell for every player.** The main menu's Return to Skell (back to where the player left their
+     Skell) works only for the host; the guest's is disabled, so a guest who leaves their Skell in the field can
+     lose it for good.
+   - **Solo fast travel.** Today the host leads every fast travel and the guest repeats it.
+   - **Requesting a fast travel**, as in Elden Ring's Seamless Co-op: a player asks, the host agrees, and the party
+     travels. Builds on solo fast travel.
+   - **Enemy render range.** Enemies seem to appear late; first find out whether that is the game's own distance
+     (solo play too) or co-op's.
+   - **Enemies for each player.** Each human player gets their own enemy pool, so up to four players can split up
+     across the map. Today the host owns and shares every enemy.
+   - **NVIDIA features** such as ray-traced global illumination: a renderer feature for master, not co-op.
 
 ## Playing online
 
@@ -254,6 +269,22 @@ ended. Tested on one computer: start from the cards, Leave Squad from the guest,
 guest given no address, pasting the one the host's screen copied (the computer's own Tailscale address). Both games
 reached 2 players each time. Not yet tried: Player List and Rankings while joined, the host leaving, a wrong address,
 two computers.
+
+### The other players on the minimap
+
+The minimap gives every party member but the leader a small dot, and the other player holds one of those party slots
+in each game. `runtime/coop_map_markers.c` (xcx_coop_map_markers_minimap, hooked at main+0x883220, right after the
+minimap's party updater main+0x87fe00) turns that one dot into the game's own player arrow:
+
+- the picture: pattern 0 (the player arrow) of the icon's `rect_IconQuest` pane, where the game sets pattern 3 (the
+  party dot);
+- the angle: the party entry's facing (+0xd70), the value the leader's own arrow reads;
+- the color: a multiply and an additive color per party slot (orange, green, magenta), written every frame because
+  the updater rewrites the icon's color each frame.
+
+The icon is found by the party entry's id and its position, which the updater has just copied into the icon's record.
+Nothing is drawn by the host: it is the game's own widget. Not handled yet: the rotating minimap (the camera angle is
+not taken off the other player's facing) and the map screen.
 
 ### Between two homes
 

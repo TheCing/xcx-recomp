@@ -313,6 +313,11 @@ CONTRACTS += ((BASE + 0x1ef3fc, BASE + 0x1ef3fc, BASE + 0x1ef5fc),)
 # follower's animation array (coop_native_companions.c xcx_native_companions_request_guard).
 SESSION_SERVICE_SITES[BASE + 0x248b30] = ('xcx_native_companions_request_guard', 'coop_native_companions.h')
 CONTRACTS += ((BASE + 0x248b30, BASE + 0x248b30, BASE + 0x248b9c),)
+# Online co-op: the other player's minimap icon as a recolored, turned player arrow, right after the minimap's party
+# updater; the site is the entry of the next per-frame updater, called with the same minimap HUD in x0
+# (runtime/coop_map_markers.c, xcx_coop_map_markers_minimap). In every build; it waits for the session like the rest.
+SESSION_SERVICE_SITES[BASE + 0x883220] = ('xcx_coop_map_markers_minimap', 'coop_map_markers.h')
+CONTRACTS += ((BASE + 0x883220, BASE + 0x883220, BASE + 0x883710),)
 # V411 read-only, trace builds only: the animation play routine, for party members' network copies.
 if not OPENING_TRACE:
     SESSION_SERVICE_SITES[BASE + 0x331e0] = ('xcx_native_anim_play_observe', 'coop_native_enemy_spawn_observe.h')
@@ -449,3 +454,5 @@ if OPENING_TRACE:
 # V384 pane resource hold.
 WORDS.update({0x914fa0: 0xa9be7bfd, 0xa2fac0: 0xa9bd7bfd})
 WORDS.update({0x248b30: 0xb9a16408})
+# The minimap updater after the party updater (runtime/coop_map_markers.c).
+WORDS.update({0x883220: 0xd10243ff})
