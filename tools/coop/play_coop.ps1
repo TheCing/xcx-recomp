@@ -26,6 +26,8 @@
 # -Peer          optional, the guest's way to the host: the host's address (a Tailscale IP or name, a LAN address),
 #                optionally with :port. Without it the guest types the address its host's game shows into Play in
 #                Private Squad (runtime/coop_squad_screen.c). The host gives none.
+# -Resolution    online only: the window and game resolution, such as 2560x1440 (default 1280x720).
+# -FpsLimit      the frame rate limit (default 30, the co-op mod's own; 60 held through an online session with the guest at its own setting).
 # -Password      the password both players agreed on; asked for (not shown) when not given. The game's key and the
 #                session number both come from it, so the two computers need nothing else in common. The key reaches
 #                the game through its environment only and is never written to a file.
@@ -52,7 +54,8 @@
 # both players stand in the world, "Begin Split-Screen Co-op" in the small window connects them.
 param([Parameter(Mandatory=$true)][string]$Game,[string]$Exe='',[string]$CoopDir='',[string]$SaveFrom='',[string]$HostPad='',[string]$GuestPad='',
       [switch]$PrepareOnly,[switch]$SplitScreen,[switch]$NoControllerCheck,[switch]$AutoBegin,
-      [ValidateSet('host','guest')][string]$Online='',[string]$Peer='',[string]$Password='',[ValidateRange(1,65535)][int]$Port=27880,[ValidateSet('dtls','cng')][string]$Link='dtls',[string]$TestEnv='')
+      [ValidateSet('host','guest')][string]$Online='',[string]$Peer='',[string]$Password='',[ValidateRange(1,65535)][int]$Port=27880,[ValidateSet('dtls','cng')][string]$Link='dtls',[string]$TestEnv='',
+      [ValidatePattern('^\d{3,4}x\d{3,4}$')][string]$Resolution='',[ValidateRange(30,360)][int]$FpsLimit=30)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $Game=(Resolve-Path -LiteralPath $Game).Path
@@ -130,7 +133,7 @@ public static bool RaiseWithoutFocus(System.IntPtr window) { return SetWindowPos
 '@
 if (-not [XcxCoop.Native]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [void][XcxCoop.Native]::SetProcessDPIAware() }
 $displayWidth=[XcxCoop.Native]::GetSystemMetrics(0); $displayHeight=[XcxCoop.Native]::GetSystemMetrics(1)
-if ($Online) { $size='1280x720' }
+if ($Online) { $size=if ($Resolution) {$Resolution} else {'1280x720'} }
 elseif (-not $SplitScreen) {
     # 16:9, narrow enough that two windows with their borders fit side by side
     $windowWidth=([int][Math]::Floor($displayWidth/2)-32) -band (-bnot 15); $windowHeight=[int]($windowWidth*9/16) -band (-bnot 1)
@@ -294,7 +297,7 @@ window_size = $size
 fullscreen = 0
 output_res = $size
 render_scale = 100
-fps_limit = 30
+fps_limit = $FpsLimit
 pause_in_background = 0
 pad_device = $device
 pad_layout = $layout
