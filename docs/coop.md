@@ -234,9 +234,10 @@ Private Squad to it. What each part does:
 - The guest's join takes the typed address (four numbers and an optional port, joined by hyphens) and the session
   thread gives it to the link before the link connects (`coop_native_session.c`, `xcx_coop_squad_peer`); each new
   session gets it again, since the link's settings are put back with the modules' state. Text that is no address is
-  refused, unless the launcher gave `-Peer`, which then stays. The join is answered when the link is up, refused with
-  our words when the host refuses the password or after 18 s without an answer from that address, and such a
-  failure counts as a Leave.
+  refused, unless the launcher gave `-Peer`, which then stays. The join is answered at once and its details screen shows the link's
+  status (calling, refused when the host refuses the password, linked, 2 / 2). It does not wait for the link: a save
+  in Online mode opens Squad Select before its world loads, and the link starts only once the player stands in the
+  world, so a join that waited for it was never answered (the game's "cannot be found" after 20 s).
 - Leave Squad ends the session the ordinary way (`close_request`) and no new session starts until a card is chosen
   again (`online_disconnected`), as after the launcher's old End button. The other game sees the peer close and
   listens or calls again by itself.

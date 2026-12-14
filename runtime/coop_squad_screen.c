@@ -7,13 +7,14 @@
    screens, drawn and navigated by the game (WarpedEdge's squad screen hooks, runtime/native_ui_adapter.c):
 
    - Create Private Squad (the host) and Play in Private Squad (the guest) give the opening permission and
-     allow another session after a Leave. The host's details screen opens at once; the guest's opens when the
-     link to the host is up, or the game's failure window shows our words (wrong password, 20 s without an
-     answer).
+     allow another session after a Leave. Both details screens open at once. The guest's join does not wait for
+     the link: a save in Online mode opens the squad screen before its world loads, and the link starts only once
+     the player stands in the world (coop_native_session.c xcx_opening_offline_tick), so a join that waited would
+     never be answered. Closing the details screen takes the guest into the world, and the link calls from there.
    - The details screen's Leave ends the session the ordinary way and no new one starts until a card is chosen
-     again. A guest's join that times out leaves the same way.
-   - The details screen's status shows the link: waiting (host), calling (guest), linked, then 2 / 2 once the
-     game's own session has both players. While it has, online_ext_session(1) tells the Online routing that
+     again.
+   - The details screen's status shows the link: waiting (host), calling (guest), refused (the host refused the
+     password), linked, then 2 / 2 once the game's own session has both players. While it has, online_ext_session(1) tells the Online routing that
      the add-on's session is on, so the Online menu's rows the squad screen hooks name enable and a later Play
      in Private Squad shows the in-squad screen.
 
@@ -37,10 +38,8 @@
 
 static int role;                  /* 1 host, 2 guest; 0: not online co-op, nothing registered */
 static atomic_int begun, left, leave_pending;
-static atomic_uint pending_wait;  /* the guest's open join wait, answered from the session thread */
 static atomic_int ext_on;         /* what online_ext_session was last told */
 static atomic_int ending;         /* the last session is still being undone: a card waits for nothing yet */
-static atomic_ullong pending_ms;  /* when that wait began */
 static const char *shown;         /* the status last accepted by the details screen */
 static uint64_t shown_ms;
 /* The host's address the guest typed, as "a.b.c.d:port" for the session thread; peer_generation grows with
@@ -48,7 +47,7 @@ static uint64_t shown_ms;
 static char peer_text[32];
 static atomic_uint peer_generation;
 static atomic_flag peer_lock = ATOMIC_FLAG_INIT;
-enum { DEFAULT_PORT = 27880, NO_ANSWER_MS = 18000 };
+enum { DEFAULT_PORT = 27880 };
 
 int xcx_coop_squad_begun(void) { return atomic_load(&begun); }
 int xcx_coop_squad_left(void) { return atomic_load(&left); }
@@ -136,13 +135,11 @@ static int join(const char *passcode) {
     }
     choose("Play in Private Squad");
     unsigned wait = online_addon_wait();
-    if (!wait) return 0;
-    atomic_store(&pending_ms, plat_now_ms());
-    atomic_store(&pending_wait, wait);   /* answered by xcx_coop_squad_progress once the link is up */
-    return 2;
+    OnlineAddonDetails details = {.mode = ONLINE_ADDON_MODE_JOINED, .label = "Co-op", .status = atomic_load(&ext_on) ? "2 / 2" : "calling"};
+    if (wait && online_addon_report_details(wait, &details)) return 2;
+    return 1;
 }
 static void leave(void) {
-    atomic_store(&pending_wait, 0);
     atomic_store(&left, 1);
     atomic_store(&leave_pending, 1);
     rt_log("co-op squad screen: the player left; the session ends and none starts until a card is chosen again");
@@ -156,22 +153,8 @@ void xcx_coop_squad_progress(unsigned link, unsigned participants, int open, int
         atomic_store(&ext_on, on);
         online_ext_session(on);
     }
-    unsigned wait = atomic_load(&pending_wait);
-    if (wait && (link == XCX_NATIVE_NET_ESTABLISHED || on)) {
-        if (atomic_compare_exchange_strong(&pending_wait, &wait, 0)) {
-            OnlineAddonDetails details = {.mode = ONLINE_ADDON_MODE_JOINED, .label = "Co-op", .status = on ? "2 / 2" : "linked"};
-            if (online_addon_report_details(wait, &details)) rt_log("co-op squad screen: linked to the host; the join is answered");
-        }
-    } else if (wait && (link == XCX_NATIVE_NET_REFUSED || plat_now_ms() - atomic_load(&pending_ms) >= NO_ANSWER_MS)) {
-        /* Our words before the game's own 20 s failure; the attempt ends as at that timeout, with a leave. */
-        if (atomic_compare_exchange_strong(&pending_wait, &wait, 0)) {
-            (void)online_addon_report(wait, ONLINE_ADDON_FAILED, link == XCX_NATIVE_NET_REFUSED ? "The host refused the password."
-                                                               : "No answer from the host at that address.\nCheck it and the password.");
-            leave();
-        }
-    }
     const char *status = !open ? "ended" : on ? "2 / 2" : link == XCX_NATIVE_NET_ESTABLISHED ? "linked"
-                       : link == XCX_NATIVE_NET_LISTENING ? "waiting" : "calling";
+                       : link == XCX_NATIVE_NET_REFUSED ? "refused" : link == XCX_NATIVE_NET_LISTENING ? "waiting" : "calling";
     uint64_t now = plat_now_ms();
     /* The screen takes a status only while it is open, so the same text is offered again once a second. */
     if (status != shown || now - shown_ms >= 1000) {
