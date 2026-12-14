@@ -105,8 +105,7 @@ The mod is the 0.1.22 tree plus additions. Master is 401 commits past v0.1.22.
      player arrow, turned with their facing and recolored per player. Done for both (see "The other players on
      the minimap" and "The other players on the map screen" below).
    - **Return to Skell for every player.** The main menu's Return to Skell (back to where the player left their
-     Skell) works only for the host; the guest's is disabled, so a guest who leaves their Skell in the field can
-     lose it for good.
+     Skell) was disabled during a session. Done for both (see "Return to Skell" below).
    - **Solo fast travel.** Today the host leads every fast travel and the guest repeats it.
    - **Requesting a fast travel**, as in Elden Ring's Seamless Co-op: a player asks, the host agrees, and the party
      travels. Builds on solo fast travel.
@@ -318,6 +317,22 @@ both ways: the marker stands at the other player's place on the Map and Segments
 and turns while the map is open, and is released and made again over two closes and reopens. Not yet tried: the other
 player on another continent (the checks are tested only with both on the same one) or in an interior, three or four players (one marker only today), the other player
 leaving while the map is open.
+
+### Return to Skell
+
+The main menu's Party > Return to Skell takes the player back to the Skell they left in the field. During a session it
+was greyed out on both games ("You cannot use this now."). The row's handler (main+0x837aa8, op 1) requires a byte that
+main+0x4162a8 stores each frame (field+0x210d1) from main+0xf16b0. That check starts with the fast-travel "not now" list
+main+0xf0b44, and one of its terms refuses while an original online session is up (main+0x45e710; see "Coordinated fast
+travel" in `runtime/coop_native_fast_travel.h`). The action asks main+0xf16b0 again (main+0x41de78) before
+main+0x130864 moves the player.
+
+`runtime/coop_native_fast_travel.c` (xcx_native_fast_travel_bypass) answers that one term "no session" when main+0xf0b44
+was called from main+0xf16b0 (return address main+0xf16c0), on the host and the guest: each player's Skell is their
+own. Every other condition stays the game's, so the row is still greyed with the game's own reason, for example
+"This cannot be used while piloting a Skell." (seen in the test). Tested with two games on one computer: on foot, away from the Skell, the row is
+chosen on each game in turn; the player fades out and back in their own Skell at its place, the game auto-saves as in
+solo play, and the other game keeps the link. The guest's world rebuild is its own, and world follow leaves it alone.
 
 ### Between two homes
 

@@ -17,8 +17,12 @@
 int xcx_native_fast_travel_bypass(unsigned role,uint64_t main,uint64_t lr,uint64_t saved_lr) {
     /* V190 (V189 manual: the write watch caught 0x4162a8 storing field+0x210d0
        = 0xf0cb0(), which tail-calls 0xf0b44, so 0xf0b44's saved return address
-       is 0x4162dc): the per-frame fast-travel state and the check itself. */
-    return role==1 && lr==main+0xf0c14 && (saved_lr==main+0x562cb8 || saved_lr==main+0x4162dc);
+       is 0x4162dc): the per-frame fast-travel state and the check itself.
+       Return to Skell (0xf16b0, which calls 0xf0b44 at 0xf16bc) belongs to each player's own Skell, so it reads
+       "no session" on the host and the guest alike. */
+    if(lr!=main+0xf0c14)return 0;
+    if(saved_lr==main+0xf16c0)return role==1 || role==2;
+    return role==1 && (saved_lr==main+0x562cb8 || saved_lr==main+0x4162dc);
 }
 int xcx_native_fast_travel_follow_decide(XcxNativeFastTravelFollow *f,uint16_t sequence,uint64_t now_ms) {
     if(!f)return 0;
@@ -154,7 +158,7 @@ int xcx_native_fast_travel_session_check(Cpu *c) {
        !xcx_native_fast_travel_bypass(local_role(),MOD_MAIN_BASE,c->x[30],saved))return 0;
     static unsigned reports;
     if(reports<8 || !(reports&63))
-        rt_log("native fast travel: host availability check passes the original online-session term (shared world adapter; other conditions unchanged), check %u",reports);
+        rt_log("native fast travel: %s availability check passes the original online-session term (shared world adapter; other conditions unchanged), check %u",saved==MAIN(0xf16c0)?"Return to Skell":"host fast travel",reports);
     reports++;
     c->x[0]=0;
     return 1;

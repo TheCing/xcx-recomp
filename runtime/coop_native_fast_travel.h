@@ -14,8 +14,13 @@
    called from 0xf0b44 on behalf of 0x562be0 (f0b44's saved return address
    0x562cb8) or of the per-frame fast-travel state: 0x4162a8 stores
    0xf0cb0() at field+0x210d0, which 0x562be0 requires, and 0xf0cb0 tail-calls
-   0xf0b44 (saved return address 0x4162dc). 0xf16b0 and 0x3ffdf4, the other
-   users of 0xf0b44, keep the real session state. Every other condition of 0xf0b44 and 0x562be0 is unchanged, and
+   0xf0b44 (saved return address 0x4162dc). Return to Skell gets the same answer
+   on the host and the guest: 0xf16b0 calls 0xf0b44 at 0xf16bc (saved return
+   address 0xf16c0); 0x4162a8 stores its result at field+0x210d1, which the
+   main menu's Return to Skell row (0x837aa8, op 1) requires, and the action
+   (0x41de78, then 0x130864, which moves the player to their Skell) asks it
+   again. 0x3ffdf4, the other user of 0xf0b44, keeps the real session state.
+   Every other condition of 0xf0b44, 0xf16b0 and 0x562be0 is unchanged, and
    every other caller of 0x45e710 sees the real session state. The host then
    records each fast travel the game starts (0x128bc0 entered from 0x562bd0)
    and sends its destination with the world generation; the guest issues the
@@ -32,7 +37,7 @@
 enum { XCX_FAST_TRAVEL_ARM_MS=2000 };   /* a destination present this long after start is a baseline */
 
 /* Pure: 1 when this 0x45e710 call is the fast-travel availability check's
-   session term on the host. lr is the call's return address, saved_lr the
+   session term on the host, or Return to Skell's on either game. lr is the call's return address, saved_lr the
    return address 0xf0b44 saved at its sp+0x18; main is the module base. */
 int xcx_native_fast_travel_bypass(unsigned role,uint64_t main,uint64_t lr,uint64_t saved_lr);
 
