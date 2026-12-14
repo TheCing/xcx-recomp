@@ -156,6 +156,12 @@ int xcx_native_session_transport_remote_riding(const XcxNativeSessionTransport *
 int xcx_native_session_transport_set_environment(XcxNativeSessionTransport *,uint16_t minute,uint16_t weather);
 /* Guest: 1 and the host's latest values once any were received. */
 int xcx_native_session_transport_remote_environment(const XcxNativeSessionTransport *,uint16_t *minute,uint16_t *weather);
+/* The map each game's player is on (the game state block's map name, "ma0201", 8 bytes with its zeros),
+   repeated with every heartbeat as state by both roles; NULL stops sending it. The other game's latest, once any
+   was received, through remote_area. Used by the map screen's marker of the other player (coop_map_markers.c). */
+#define XCX_NATIVE_AREA_BYTES 8
+int xcx_native_session_transport_set_area(XcxNativeSessionTransport *,const char *map);
+int xcx_native_session_transport_remote_area(const XcxNativeSessionTransport *,char *map);
 /* V274: the guest's latest boss placement request that its own game made and
    that had no host enemy to answer it (coop_native_quest_placement.h),
    repeated with every heartbeat as state: XCX_NATIVE_PLACEMENT_BYTES bytes

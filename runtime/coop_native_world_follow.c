@@ -5,6 +5,8 @@
 #include "coop_native_skell.h"
 #include "coop_native_environment.h"
 #include "coop_native_quest_placement.h"
+#include "coop_map_markers.h"
+#include "coop_native_session_transport.h"
 #include "coop_native_players.h"
 #include "coop_native_player_flow.h"
 #include "cfg.h"
@@ -156,6 +158,13 @@ void xcx_native_world_follow_tick(Cpu *c,XcxNativeSessionTransport *t,unsigned r
         }
     }
     xcx_native_environment_tick(c,t,role,area_class);
+    {   /* Each game tells the other which map its player is on, so the map screen draws the other player's marker
+           only on the map they are on (coop_map_markers.c xcx_coop_map_markers_map). Not while between areas. */
+        char map[XCX_NATIVE_AREA_BYTES],theirs[XCX_NATIVE_AREA_BYTES];
+        if(area_class && xcx_coop_map_markers_own_map(map))(void)xcx_native_session_transport_set_area(t,map);
+        else (void)xcx_native_session_transport_set_area(t,NULL);
+        xcx_coop_map_markers_peer_map(xcx_native_session_transport_remote_area(t,theirs)?theirs:NULL);
+    }
     xcx_native_quest_placement_tick(c,t,role,area_class);
     xcx_native_field_gimmick_tick(t,role);   /* V465: one lift for both players (coop_native_field_gimmick.h) */
     xcx_native_test_travel_tick(c,role);     /* V465: test-only coordinate travel (coop_native_fast_travel.c) */

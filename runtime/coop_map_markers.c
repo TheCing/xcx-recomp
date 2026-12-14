@@ -24,7 +24,8 @@
    +0x28 method, main+0x688fa8), +0x114 a second pair that main+0x87fe00 sets to 0.5, 0.5 (the icon's +0x30 method,
    main+0x688ff8; not the scale), +0x120 multiply color, +0x130 additive color.
 
-   The map screen draws no party members; its arrows are not here yet.
+   The map screen draws no party members, so there the other player gets a marker of their own, built the way the
+   game builds the player's (xcx_coop_map_markers_map, below).
 
    This is the game's own widget drawn by the game, as AGENTS.md asks for game screens: nothing is drawn by the host. */
 #include "coop_map_markers.h"
@@ -32,6 +33,8 @@
 #include "layout.h"
 #include "coop_native_player_flow.h"
 #include "platform/platform.h"
+#include "coop_native_session_transport.h"
+#include <stdatomic.h>
 #include <string.h>
 #define MAIN(x) (MOD_MAIN_BASE + UINT64_C(x))
 
@@ -144,5 +147,177 @@ int xcx_coop_map_markers_minimap(Cpu *c) {
         (void)call(c, MAIN(0x688f58), 1, icon, 0, 0, &angle, 1);
     }
     styled_icon = icon;
+    return 0;
+}
+
+/* The other human player on the map screen.
+
+   The map view (the object every screen with the big map embeds; its dtor is main+0x7a56d0) keeps the player's
+   marker in a fixed 0xa0-byte slot at view+0x770, built once by main+0x7abec0(view, &world position, s0 = facing):
+   slot+0x30 a counted copy of the marker layout (main+0x919480(parent = [view+0xc0]+0x110, template =
+   [view+0xc0]+0x58)), slot+0x60 the icon object over it (ctor main+0x6739f4, "mc_IconMap"), slot+0x40/+0x48 the
+   world x and z less the map's origin (view+0xb0/+0xb4), slot+0x10 the same point in map pixels: view+0x90/+0x94
+   (the map's size in pixels) over view+0xa0/+0xa4 (its size in world units), times the offset, plus half the pixel
+   size. Each frame main+0x7ab570 calls main+0x7ac138(view), which asks the scroll layer at view+0x4f0 where that
+   point is on screen under the present pan and zoom and moves the icon there, less half the layout's size.
+
+   The view has no party markers and no spare slot, so this file keeps one more marker of the same kind beside it:
+   the same layout copy and icon class, made with the game's own calls and held in host memory (the game's code
+   reads host pointers as they are). It is made and moved at the entry of main+0x7ac138, and released at the entry
+   of the view's two teardown paths, before the game lets go of the parent layout: main+0x7a6e10, which clears
+   every marker of a view, and the dtor main+0x7a56d0. The marker is not entered in the scroll layer's list
+   (main+0x557498), which is what the map cursor snaps to: main+0x556490 turns a map point into a screen point
+   without an entry.
+
+   The icon has two turning panes under "mc_IconMap": "rect_IconMapOn" (the icon's +0x20 method, main+0x673a70),
+   which the game turns with the player's facing, and "rect_Img01" (main+0x673c3c), which it turns with the camera
+   (main+0x563018). The other player's camera is not known here, so both get their facing. The colors are the
+   minimap's. */
+static struct {
+    uint64_t view;                    // the map view the marker belongs to, 0 when there is none
+    _Alignas(16) uint8_t slot[0xa0];  // only +0x30, the layout copy: what main+0x6737d4 and main+0x673814 read
+    _Alignas(16) uint8_t icon[0x40];  // the icon object main+0x6739f4 constructs (0x30 bytes)
+    _Alignas(16) uint8_t point[0x20]; // the map point as main+0x556490 reads it: +0 x, +4 y, +0x1c scale
+    _Alignas(16) uint64_t cell[2];    // results, and the node holder of the color and layout calls
+    _Alignas(16) float value[4];
+} marker;
+#define HOST(x) ((uint64_t)(uintptr_t)(x))
+
+static const uint32_t MAP_CALLS[] = {0x919480, 0x55ee9c, 0x6739f4, 0x673ac8, 0x673724, 0x673a70, 0x673c3c, 0x6736cc,
+                                     0x556490, 0x673814, 0x6737d4, 0x55f16c, 0xa1cec4, 0xa1cecc};
+
+static void map_release(Cpu *c, const char *why) {
+    if (!marker.view) return;
+    /* The icon object owns nothing (its dtor main+0x676774 only resets vtables); the layout copy is all there is
+       to give back, the way the game's own teardown does it (main+0x6737d4: one count less, destroyed at 0). */
+    (void)call(c, MAIN(0x6737d4), 1, HOST(marker.slot), 0, 0, NULL, 0);
+    memset(marker.slot, 0, sizeof marker.slot);
+    memset(marker.icon, 0, sizeof marker.icon);
+    marker.view = 0;
+    rt_log("co-op map: the other player's map screen marker is released (%s)", why);
+}
+
+/* The node of a named pane under the icon's "mc_IconMap" part, as main+0x673a70 finds it. */
+static uint64_t map_pane(Cpu *c, uint64_t name) {
+    uint64_t pane = call(c, MAIN(0x55f16c), 2, HOST(marker.icon) + 0x20, name, 0, NULL, 0);
+    return pane ? ptr(pane + 0x38) : 0;
+}
+
+/* The other player's map, from the session thread; read by the game thread here. */
+static char peer_map[XCX_NATIVE_AREA_BYTES];
+static atomic_flag peer_lock = ATOMIC_FLAG_INIT;
+static int peer_known;
+
+void xcx_coop_map_markers_peer_map(const char *map) {
+    while (atomic_flag_test_and_set_explicit(&peer_lock, memory_order_acquire)) {}
+    peer_known = map != NULL;
+    if (map) memcpy(peer_map, map, sizeof peer_map);
+    atomic_flag_clear_explicit(&peer_lock, memory_order_release);
+}
+
+/* The game state block main+0x1f97d90 holds the present map's name at +0x148 ("ma0201"; runtime/state_log.c). */
+int xcx_coop_map_markers_own_map(char *map) {
+    char name[XCX_NATIVE_AREA_BYTES] = {0};
+    if (!rd(MAIN(0x1f97d90) + 0x148, name, sizeof name) || name[0] != 'm' || name[1] != 'a') return 0;
+    name[sizeof name - 1] = 0;
+    memcpy(map, name, sizeof name);
+    return 1;
+}
+
+/* 1 when the other game has told which map its player is on and it is this game's. */
+static int same_map(void) {
+    char mine[XCX_NATIVE_AREA_BYTES], theirs[XCX_NATIVE_AREA_BYTES];
+    while (atomic_flag_test_and_set_explicit(&peer_lock, memory_order_acquire)) {}
+    int known = peer_known;
+    memcpy(theirs, peer_map, sizeof theirs);
+    atomic_flag_clear_explicit(&peer_lock, memory_order_release);
+    theirs[sizeof theirs - 1] = 0;
+    int own = xcx_coop_map_markers_own_map(mine), same = known && own && !memcmp(mine, theirs, sizeof mine);
+    static int last = -1; static unsigned reports;
+    if (same != last && reports < 32) {
+        last = same; reports++;
+        rt_log("co-op map: the map screen marker %s: this map %s, the other player's %s", same ? "may show" : "is hidden",
+               own ? mine : "unknown", known ? theirs : "not received");
+    }
+    return same;
+}
+
+int xcx_coop_map_markers_map(Cpu *c) {
+    static int checked, usable;
+    uint64_t view = c->x[0];
+    if (!checked) {
+        checked = usable = 1;
+        for (unsigned i = 0; i < sizeof MAP_CALLS / sizeof *MAP_CALLS; i++)
+            if (!rt_dispatch_lookup(MOD_MAIN_BASE + MAP_CALLS[i])) usable = 0;
+        if (!usable) rt_log("co-op map: a map screen routine is missing; no marker for the other player there");
+    }
+    if (!usable || !view || (marker.view && marker.view != view)) return 0;   // one marker, on the view that made it
+    unsigned slot = xcx_native_player_flow_slot();
+    uint64_t entry = party_entry(slot), holder = ptr(view + 0xc0);
+    uint8_t present = 0; float yaw = 0, pos[3] = {0}, map[10] = {0}, scale = 1, depth = 0;
+    /* map[0..1] the map's size in pixels (view+0x90), map[4..5] in world units (+0xa0), map[8..9] its origin (+0xb0). */
+    int want = slot >= 1 && slot <= 3 && entry && holder && rd(entry + 0xdb6, &present, 1) && present &&
+               rd(entry + 0xd70, &yaw, 4) && rd(entry + 0xd50, pos, sizeof pos) && rd(view + 0x90, map, sizeof map) &&
+               rd(holder + 0x888, &scale, 4) && rd(holder + 0x88c, &depth, 4) &&
+               ptr(view + 0x7a0) && ptr(view + 0x800) &&        // the player's own marker stands: this map is theirs
+               same_map() &&                                    // and the other player is on it too
+               map[4] > 0 && map[5] > 0;
+    float x = 0, y = 0;
+    if (want) {   /* the game's own sum for the player (main+0x7ac04c..0x7ac0ac); it runs past the pixel size */
+        x = map[0] / map[4] * (pos[0] - map[8]) + map[0] * 0.5f;
+        y = map[1] / map[5] * (pos[2] - map[9]) + map[1] * 0.5f;
+        /* Mira is one world with one set of coordinates (every continent is the map "ma9990"), so a player on
+           another continent lands outside this continent's map picture, in their true direction from it. The
+           marker stands only on the picture, with a tenth of its size to spare: the game's own sum for the player
+           runs a little past the edge (4322 on a map 4098 pixels high was seen). */
+        if (x < -0.1f * map[0] || x > 1.1f * map[0] || y < -0.1f * map[1] || y > 1.1f * map[1]) want = 0;
+    }
+    if (!want) { map_release(c, "the other player is gone, in another area or off this continent's map, or the player's own marker is gone"); return 0; }
+    if (!marker.view) {
+        uint64_t parent = ptr(holder + 0x110), template = ptr(holder + 0x58);
+        if (!parent || !template) return 0;
+        marker.cell[0] = 0;
+        (void)call8(c, MAIN(0x919480), HOST(marker.cell), parent, template);    // the copy, with one count: ours
+        uint64_t layout = marker.cell[0];
+        if (!layout) return 0;
+        memset(marker.slot, 0, sizeof marker.slot);
+        memcpy(marker.slot + 0x30, &layout, 8);
+        marker.view = view;
+        uint64_t x3 = c->x[3];
+        c->x[3] = 0;   // main+0x55ee9c(handle, layout, 0, 0): the handle of the whole layout
+        (void)call(c, MAIN(0x55ee9c), 3, HOST(marker.cell), layout, 0, NULL, 0);
+        c->x[3] = x3;
+        (void)call(c, MAIN(0x6739f4), 2, HOST(marker.icon), HOST(marker.cell), 0, NULL, 0);
+        float half[2] = {0.5f, 0.5f}, size[2] = {scale, scale};
+        (void)call(c, MAIN(0x673ac8), 1, HOST(marker.icon), 0, 0, half, 2);
+        (void)call(c, MAIN(0x673724), 1, HOST(marker.icon), 0, 0, size, 2);
+        rt_log("co-op map: the other player (party slot %u) has a marker on the map screen", slot);
+    }
+    /* Every frame: where the point is on screen now, the facing, and the colors. */
+    memset(marker.point, 0, sizeof marker.point);
+    float one = 1;
+    memcpy(marker.point, &x, 4); memcpy(marker.point + 4, &y, 4); memcpy(marker.point + 0x10, &depth, 4);
+    marker.point[0x14] = 1; marker.point[0x16] = 1; memcpy(marker.point + 0x1c, &one, 4);
+    (void)call8(c, MAIN(0x556490), HOST(marker.value), view + 0x500, HOST(marker.point));
+    float at[2] = {marker.value[0], marker.value[1]};
+    (void)call(c, MAIN(0x673814), 2, HOST(marker.slot), HOST(marker.value), 0, NULL, 0);
+    at[0] -= marker.value[0] * 0.5f; at[1] -= marker.value[1] * 0.5f;
+    (void)call(c, MAIN(0x6736cc), 1, HOST(marker.icon), 0, 0, at, 2);
+    (void)call(c, MAIN(0x673a70), 1, HOST(marker.icon), 0, 0, &yaw, 1);
+    (void)call(c, MAIN(0x673c3c), 1, HOST(marker.icon), 0, 0, &yaw, 1);
+    static const uint32_t PANES[] = {0x17bdd51, 0x17bdd60};   // "rect_IconMapOn", "rect_Img01"
+    for (unsigned i = 0; i < 2; i++) {
+        uint64_t node = map_pane(c, MOD_MAIN_BASE + PANES[i]);
+        if (!node) continue;
+        marker.cell[0] = node; memcpy(marker.value, MULTIPLY[slot], 16);
+        (void)call(c, MAIN(0xa1cec4), 2, HOST(marker.cell), HOST(marker.value), 0, NULL, 0);
+        marker.cell[0] = node; memcpy(marker.value, ADD[slot], 12);
+        (void)call(c, MAIN(0xa1cecc), 2, HOST(marker.cell), HOST(marker.value), 0, NULL, 0);
+    }
+    return 0;
+}
+
+int xcx_coop_map_markers_map_teardown(Cpu *c) {
+    if (marker.view && marker.view == c->x[0]) map_release(c, "the map view lets go of its markers");
     return 0;
 }

@@ -318,6 +318,17 @@ CONTRACTS += ((BASE + 0x248b30, BASE + 0x248b30, BASE + 0x248b9c),)
 # (runtime/coop_map_markers.c, xcx_coop_map_markers_minimap). In every build; it waits for the session like the rest.
 SESSION_SERVICE_SITES[BASE + 0x883220] = ('xcx_coop_map_markers_minimap', 'coop_map_markers.h')
 CONTRACTS += ((BASE + 0x883220, BASE + 0x883220, BASE + 0x883710),)
+# Online co-op: the other player's marker on the map screen, beside the player's own: made and moved at the entry of
+# the map view's per-frame update of the player's marker, released at the entry of the view's marker clearing and of
+# its dtor (runtime/coop_map_markers.c, xcx_coop_map_markers_map and _map_teardown). In every build. The two release
+# sites do not wait for the session: they do nothing unless the first site made a marker on that very view, and then
+# they must run whatever became of the session, or the marker's layout would outlive the view.
+SESSION_SERVICE_SITES[BASE + 0x7ac138] = ('xcx_coop_map_markers_map', 'coop_map_markers.h')
+SESSION_SERVICE_SITES[BASE + 0x7a6e10] = ('xcx_coop_map_markers_map_teardown', 'coop_map_markers.h')
+SESSION_SERVICE_SITES[BASE + 0x7a56d0] = ('xcx_coop_map_markers_map_teardown', 'coop_map_markers.h')
+BOOKKEEPING_SITES |= {BASE + 0x7a6e10, BASE + 0x7a56d0}
+CONTRACTS += ((BASE + 0x7ac138, BASE + 0x7ac138, BASE + 0x7ac378), (BASE + 0x7a6e10, BASE + 0x7a6e10, BASE + 0x7a7680),
+              (BASE + 0x7a56d0, BASE + 0x7a56d0, BASE + 0x7a5bb0))
 # V411 read-only, trace builds only: the animation play routine, for party members' network copies.
 if not OPENING_TRACE:
     SESSION_SERVICE_SITES[BASE + 0x331e0] = ('xcx_native_anim_play_observe', 'coop_native_enemy_spawn_observe.h')
@@ -456,3 +467,5 @@ WORDS.update({0x914fa0: 0xa9be7bfd, 0xa2fac0: 0xa9bd7bfd})
 WORDS.update({0x248b30: 0xb9a16408})
 # The minimap updater after the party updater (runtime/coop_map_markers.c).
 WORDS.update({0x883220: 0xd10243ff})
+# The map view's player marker update, marker clearing and dtor (runtime/coop_map_markers.c).
+WORDS.update({0x7ac138: 0xd10203ff, 0x7a6e10: 0xa9bc7bfd, 0x7a56d0: 0xa9bd7bfd})

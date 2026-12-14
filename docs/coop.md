@@ -102,8 +102,8 @@ The mod is the 0.1.22 tree plus additions. Master is 401 commits past v0.1.22.
    (today it waits until both are back in the overworld), and a way to meet without a VPN (rendezvous or relay).
 4. **From playing online** (the first two-PC sessions, December 2026), in the order planned:
    - **Other players on the map.** Each human player shown on the minimap and the map screen with the game's own
-     player arrow, turned with their facing and recolored per player. The minimap part is done (see "The other
-     players on the minimap" below); the map screen draws no party members yet.
+     player arrow, turned with their facing and recolored per player. Done for both (see "The other players on
+     the minimap" and "The other players on the map screen" below).
    - **Return to Skell for every player.** The main menu's Return to Skell (back to where the player left their
      Skell) works only for the host; the guest's is disabled, so a guest who leaves their Skell in the field can
      lose it for good.
@@ -284,7 +284,40 @@ minimap's party updater main+0x87fe00) turns that one dot into the game's own pl
 
 The icon is found by the party entry's id and its position, which the updater has just copied into the icon's record.
 Nothing is drawn by the host: it is the game's own widget. Not handled yet: the rotating minimap (the camera angle is
-not taken off the other player's facing) and the map screen.
+not taken off the other player's facing).
+
+### The other players on the map screen
+
+The map screen (Y in the field: the Map, Segments and FrontierNav tabs) draws the player's arrow and no party member.
+Its view keeps the player's marker in one fixed slot (view+0x770, built by main+0x7abec0) and has no list of such
+markers, so `runtime/coop_map_markers.c` (xcx_coop_map_markers_map) keeps one more marker of the same kind for the
+other player: the same layout copy (main+0x919480) and icon class (main+0x6739f4, `mc_IconMap`), made with the game's
+own calls and held in host memory. Three hook sites:
+
+- main+0x7ac138, the view's per-frame update of the player's marker: makes the marker once the player's own stands,
+  then each frame asks the map's scroll layer where the other player's world position (party entry +0xd50) is on
+  screen under the present pan and zoom (main+0x556490), moves the icon there, turns it and colors it;
+- main+0x7a6e10 (the view clears its markers) and main+0x7a56d0 (the view's dtor): release the layout copy before
+  the game lets go of its parent. These two run in every state of the session.
+
+The marker stands only while both games are in the same area and the other player is on the shown continent:
+
+- each game sends the other its map name (the game state block main+0x1f97d90 +0x148) with every heartbeat, as a
+  small state message of the session link (kind 12, `coop_native_session_transport.c`, sent from
+  `coop_native_world_follow.c`). Every continent of Mira is the one map "ma9990", so this tells an interior or
+  another scene apart, not another continent. An older build ends the link on that message kind, so both players
+  need a build that has it;
+- Mira has one set of coordinates, so a player on another continent lands outside the shown continent's map picture;
+  the marker stands only on the picture, with a tenth of its size to spare (the game's own sum for the player runs a
+  little past the edge).
+
+The marker's arrow (`rect_IconMapOn`) and its cone (`rect_Img01`, the camera's direction on the player's own marker)
+both show the other player's facing: their camera is not known here. The colors are the minimap's. The marker is not
+entered in the list the map cursor snaps to, so the cursor passes over it. Tested with two games on one computer,
+both ways: the marker stands at the other player's place on the Map and Segments tabs, follows pan and zoom, moves
+and turns while the map is open, and is released and made again over two closes and reopens. Not yet tried: the other
+player on another continent (the checks are tested only with both on the same one) or in an interior, three or four players (one marker only today), the other player
+leaving while the map is open.
 
 ### Between two homes
 
