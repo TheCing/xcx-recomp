@@ -44,8 +44,8 @@ for that path; it stays uncommitted until that is decided.
 - **Rewards.** Each game rewards the death of its own copy of an enemy, using the game's own test of whether the
   player took part. The experience and class-point routines quit inside an online session; the hook on the "in a
   session?" check, main+0x45e710, answers "no" for those callers only.
-- **The world.** The host leads fast travel (main+0x128bc0) and the guest repeats it; a game over on the host takes
-  the guest with it. Time and weather come from the host. Each player keeps its own save, story and cutscenes; there
+- **The world.** Each player fast travels alone (main+0x128bc0, see "Solo fast travel"); a game over on the host
+  takes the guest with it. Time and weather come from the host. Each player keeps its own save, story and cutscenes; there
   is no cutscene sync.
 
 ### The link
@@ -106,7 +106,8 @@ The mod is the 0.1.22 tree plus additions. Master is 401 commits past v0.1.22.
      the minimap" and "The other players on the map screen" below).
    - **Return to Skell for every player.** The main menu's Return to Skell (back to where the player left their
      Skell) was disabled during a session. Done for both (see "Return to Skell" below).
-   - **Solo fast travel.** Today the host leads every fast travel and the guest repeats it.
+   - **Solo fast travel.** The host led every fast travel and the guest repeated it. Done: each player travels
+     alone (see "Solo fast travel" below).
    - **Requesting a fast travel**, as in Elden Ring's Seamless Co-op: a player asks, the host agrees, and the party
      travels. Builds on solo fast travel.
    - **Enemy render range.** Enemies seem to appear late; first find out whether that is the game's own distance
@@ -333,6 +334,24 @@ own. Every other condition stays the game's, so the row is still greyed with the
 "This cannot be used while piloting a Skell." (seen in the test). Tested with two games on one computer: on foot, away from the Skell, the row is
 chosen on each game in turn; the player fades out and back in their own Skell at its place, the game auto-saves as in
 solo play, and the other game keeps the link. The guest's world rebuild is its own, and world follow leaves it alone.
+
+### Solo fast travel
+
+Each player's fast travel moves that player only. The map's Fast Travel was refused on the guest ("not available")
+for the same reason Return to Skell was: the game's "not now" list main+0xf0b44 refuses while an original online
+session is up. `runtime/coop_native_fast_travel.c` (xcx_native_fast_travel_bypass) now answers that one term "no
+session" on both games for the fast-travel check (main+0x562be0, return address main+0x562cb8), the per-frame
+fast-travel state (main+0x4162a8, return address main+0x4162dc) and Return to Skell (return address main+0xf16c0).
+The host no longer sends its own fast travel for the guest to repeat (xcx_native_fast_travel_warp_observe only logs
+it). The travel in the world message, and the guest's side that repeats one, stay for a travel the whole party
+agrees on ("Requesting a fast travel" above).
+
+Tested with two games on one computer: the guest fast travelled from FN Site 116 to FN Site 102 from its map while
+the host stayed at FN Site 116 without a load; then the host travelled to FN Site 102, the guest's game did not
+rebuild its world, and the host's Skell and enemies appeared next to the guest. Both games kept the link. While the
+guest stood alone at FN Site 102 its minimap showed no enemies: the host owns every enemy and shares those near
+itself ("Enemies for each player" above). Not yet tried: a travel into an interior (see "Interiors" below), and a
+travel during a battle the other player is in.
 
 ### Between two homes
 

@@ -18,11 +18,10 @@ int xcx_native_fast_travel_bypass(unsigned role,uint64_t main,uint64_t lr,uint64
     /* V190 (V189 manual: the write watch caught 0x4162a8 storing field+0x210d0
        = 0xf0cb0(), which tail-calls 0xf0b44, so 0xf0b44's saved return address
        is 0x4162dc): the per-frame fast-travel state and the check itself.
-       Return to Skell (0xf16b0, which calls 0xf0b44 at 0xf16bc) belongs to each player's own Skell, so it reads
-       "no session" on the host and the guest alike. */
-    if(lr!=main+0xf0c14)return 0;
-    if(saved_lr==main+0xf16c0)return role==1 || role==2;
-    return role==1 && (saved_lr==main+0x562cb8 || saved_lr==main+0x4162dc);
+       Return to Skell (0xf16b0, which calls 0xf0b44 at 0xf16bc) belongs to each player's own Skell. Since solo
+       fast travel each player also travels alone, so all three read "no session" on the host and the guest. */
+    if(lr!=main+0xf0c14 || (role!=1 && role!=2))return 0;
+    return saved_lr==main+0xf16c0 || saved_lr==main+0x562cb8 || saved_lr==main+0x4162dc;
 }
 int xcx_native_fast_travel_follow_decide(XcxNativeFastTravelFollow *f,uint16_t sequence,uint64_t now_ms) {
     if(!f)return 0;
@@ -158,7 +157,7 @@ int xcx_native_fast_travel_session_check(Cpu *c) {
        !xcx_native_fast_travel_bypass(local_role(),MOD_MAIN_BASE,c->x[30],saved))return 0;
     static unsigned reports;
     if(reports<8 || !(reports&63))
-        rt_log("native fast travel: %s availability check passes the original online-session term (shared world adapter; other conditions unchanged), check %u",saved==MAIN(0xf16c0)?"Return to Skell":"host fast travel",reports);
+        rt_log("native fast travel: %s availability check passes the original online-session term (shared world adapter; other conditions unchanged), check %u",saved==MAIN(0xf16c0)?"Return to Skell":"fast travel",reports);
     reports++;
     c->x[0]=0;
     return 1;
@@ -239,13 +238,12 @@ int xcx_native_fast_travel_warp_observe(Cpu *c) {
         if(warps<32){warps++;rt_log("native fast travel probe: host original warp 0x128bc0 destination %u from %llx",
             (unsigned)c->x[0],(unsigned long long)(c->x[30]-MOD_MAIN_BASE));}
     }
-    if(!c || c->x[30]!=MAIN(0x562bd0) || local_role()!=1 || !enabled())return 0;
-    uint32_t id=(uint32_t)c->x[0];
-    if(id>UINT16_MAX){rt_log("native fast travel: host destination %u does not fit the world message; guest not told",id);return 0;}
-    uint32_t old=atomic_load_explicit(&host_travel,memory_order_relaxed);
-    uint16_t sequence=(uint16_t)((old>>16)+1);if(!sequence)sequence=1;
-    atomic_store_explicit(&host_travel,(uint32_t)sequence<<16|id,memory_order_release);
-    rt_log("native fast travel: host fast travel %u to destination %u (original warp 0x128bc0); the guest follows",sequence,id);
+    /* Solo fast travel: a player's own fast travel moves that player only. The host no longer sends it as a travel
+       for the guest to repeat (host_travel stays 0); the message and the guest's side of it remain for a travel
+       the whole party agrees on. */
+    if(!c || c->x[30]!=MAIN(0x562bd0) || !local_role() || !enabled())return 0;
+    rt_log("native fast travel: %s fast travel to destination %u (original warp 0x128bc0); the other player stays where they are",
+        local_role()==1?"host":"guest",(unsigned)c->x[0]);
     return 0;
 }
 int xcx_native_flag_observe(Cpu *c){
