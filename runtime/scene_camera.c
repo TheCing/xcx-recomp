@@ -7,6 +7,10 @@
 // the frame as drawn, which can be behind the game's own camera while it moves. Until something asks, vk_exec_draw does
 // not call in: nothing is captured. Target lines ask frame by frame (scene_camera_want_now), and the capture stops a
 // second after it last asked.
+//
+// Each camera also keeps where it came from, for the bridge recorder (xcx_bridge_record.c): the game update its GPU
+// submission was queued in and the one whose render job recorded its command lists (scene_camera_submit_update, set by
+// vk_backend before it replays the submission) and the viewport and target size of the first scene draw that used it.
 #include "scene_camera.h"
 #include "host.h"
 #include "platform/platform.h"
@@ -21,7 +25,14 @@ static int want_always;          // scene_camera_want: the world probe's test li
 static uint64_t want_until_ns;   // scene_camera_want_now: the capture runs until then
 #define WANT_NOW_NS 1000000000ull
 
-typedef struct { uint64_t addr; unsigned n; float m[24]; } CamCand;   // m: rows 0-5 (view, projection rows 0-2)
+typedef struct {
+    uint64_t addr;
+    unsigned n;
+    float m[24];                 // rows 0-5 (view, projection rows 0-2)
+    uint64_t update, job;        // the submission's game updates when first seen
+    float vp[4];                 // the first draw's viewport
+    uint32_t tw, th;             // ... and target size
+} CamCand;
 enum { CAM_CANDS = 8, CAM_REJECTS = 64 };
 static struct {                   // render thread only
     uint64_t frame;               // the render frame the candidates belong to
@@ -31,8 +42,12 @@ static struct {                   // render thread only
     int nrej;
 } CR;
 
+static uint64_t submit_update, submit_job;   // render thread: scene_camera_submit_update
+
 static PlatMutex cam_lock = PLAT_MUTEX_INIT;
-static struct { int ok; uint64_t frame; float m[24]; } CAM;
+static struct { int ok; float m[24]; SceneCameraSource src; } CAM;
+
+void scene_camera_submit_update(uint64_t update, uint64_t job) { submit_update = update, submit_job = job; }
 
 void scene_camera_want(void) {
     __atomic_store_n(&want_always, 1, __ATOMIC_RELAXED);
@@ -72,14 +87,17 @@ static int publish(void) {   // once a frame, render thread; 0: the capture stop
     if (best < 0) return 1;
     const float *m = CR.c[best].m;
     if (!is_view(m)) return 1;
+    const CamCand *c = &CR.c[best];
     plat_mutex_lock(&cam_lock);
-    CAM.ok = 1, CAM.frame = CR.frame;
+    CAM.ok = 1, CAM.src.frame = CR.frame, CAM.src.update = c->update, CAM.src.job = c->job;
     memcpy(CAM.m, m, sizeof CAM.m);
+    memcpy(CAM.src.viewport, c->vp, sizeof c->vp);
+    CAM.src.target[0] = c->tw, CAM.src.target[1] = c->th;
     plat_mutex_unlock(&cam_lock);
     return 1;
 }
 
-void scene_camera_note_draw(uint64_t addr, uint64_t size, uint64_t frame) {
+void scene_camera_note_draw(uint64_t addr, uint64_t size, uint64_t frame, const float vp[4], uint32_t tw, uint32_t th) {
     if (frame != CR.frame) {
         CR.frame = frame;
         if (!publish()) return;   // stopped: this draw starts no candidate a later restart would take as current
@@ -118,16 +136,26 @@ void scene_camera_note_draw(uint64_t addr, uint64_t size, uint64_t frame) {
     }
     c->addr = addr, c->n = 1;
     memcpy(c->m, f, sizeof c->m);
+    c->update = submit_update, c->job = submit_job;
+    memcpy(c->vp, vp, sizeof c->vp);
+    c->tw = tw, c->th = th;
 }
 
-int scene_camera_get(float m[24], uint64_t *frame) {
+int scene_camera_get_source(float m[24], SceneCameraSource *src) {
     plat_mutex_lock(&cam_lock);
     int ok = CAM.ok;
     if (ok) {
         if (m) memcpy(m, CAM.m, sizeof CAM.m);
-        if (frame) *frame = CAM.frame;
+        if (src) *src = CAM.src;
     }
     plat_mutex_unlock(&cam_lock);
+    return ok;
+}
+
+int scene_camera_get(float m[24], uint64_t *frame) {
+    SceneCameraSource src;
+    int ok = scene_camera_get_source(m, &src);
+    if (ok && frame) *frame = src.frame;
     return ok;
 }
 

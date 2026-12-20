@@ -25,3 +25,4 @@ int dev_warp_available(void);                            // 1 on the 2.0.0 game,
 int dev_warp_player_pos(float p[3]);                     // the party leader's position; 0 with no player (title, load)
 int dev_warp_player_facing(float *deg);                  // ... the way they face, degrees (0 +z, 90 +x)
 uint32_t dev_warp_zone(void);                            // the zone the party is in; 0 none (or the open sea)
+int dev_warp_zone_read(uint32_t *zone);                   // the same; 1 when it was read (0 is then the open sea)

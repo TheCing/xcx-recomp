@@ -30,7 +30,9 @@
 #include "vk_exec.h"
 #include "vk_upscale.h"
 #include "platform/platform.h"
+#include "scene_camera.h"
 #include "test_hooks.h"
+#include "xcx_bridge_record.h"
 
 #define WEAK __attribute__((weak))
 
@@ -162,6 +164,7 @@ enum { RI_SUBMIT, RI_PRESENT, RI_RELEASE };
 typedef struct {
     int kind, n, has_crop, crop[4];
     uint64_t value, submit_no, at, queued;
+    uint64_t update, job;   // RI_SUBMIT: the game update it was queued in and its lists' render job's (xcx_bridge_*)
     uint32_t base;      // RI_SUBMIT: the page write generation at the submit (vk_texture_submit_baseline)
     uint32_t cow;       // RI_SUBMIT: its copy-on-write snapshot number (vk_mem_cow_submit), 0 none
     uint64_t *h;
@@ -229,6 +232,7 @@ static void replay_main(void *arg) {
         plat_cond_broadcast(&rcv);
         plat_mutex_unlock(&rl);
         if (it.kind == RI_SUBMIT) {
+            scene_camera_submit_update(it.update, it.job);
             vk_texture_replay_base(it.base);
             vk_mem_cow_use(it.cow);
             uint64_t f = submit_sync(it.h, it.n);
@@ -416,9 +420,13 @@ static void vk_be_program_release(const prog_t *p) { replay_drain(DR_PROG_RELEAS
 // Asynchronous: the handles (nvn_submit_prepare_async ran under the front end's submit lock) are copied and queued;
 // the value returned is the one the replay will signal.
 static uint64_t vk_be_submit(const uint64_t *handles, int n) {
-    if (!gfx_replay_async()) return submit_sync(handles, n);
+    if (!gfx_replay_async()) {
+        scene_camera_submit_update(xcx_bridge_update_id(), xcx_bridge_job_id());
+        return submit_sync(handles, n);
+    }
     vk_sync_start();
-    ReplayItem it = {.kind = RI_SUBMIT, .n = n, .submit_no = nvn_submit_count(), .base = vk_texture_submit_baseline()};
+    ReplayItem it = {.kind = RI_SUBMIT, .n = n, .submit_no = nvn_submit_count(), .base = vk_texture_submit_baseline(),
+                     .update = xcx_bridge_update_id(), .job = xcx_bridge_job_id()};
     if (n > 0) {
         it.h = malloc(sizeof *it.h * (size_t)n);
         if (!it.h) rt_fatal("vk: out of memory (replay queue)");

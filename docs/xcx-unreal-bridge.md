@@ -168,6 +168,82 @@ scene draws can also remove the camera source, depth, effects or textures used b
 the interface. Preserve the required observations before skipping GPU work and
 prove fallback still works. A second window alone provides no performance win.
 
+## The recording
+
+The first piece exists: [xcx_bridge_record.c](../runtime/xcx_bridge_record.c) writes one sample per game update while
+`XCX_BRIDGE_RECORD` names a folder, and [xcx_bridge_read.py](../tools/xcx_bridge_read.py) reads it. Off by default:
+unset (or `0`), the update hook and each GPU submission test one global, the scene camera is not asked for and no
+file is made. XCX DE 2.0.0 only, the one build with the update hook and the leader and zone reads; another build logs
+that it records nothing.
+
+~~~powershell
+$env:XCX_BRIDGE_RECORD = "C:\xcx-recomp\build\xcx-bridge"   # an absolute path: the game runs in its own folder
+~~~
+
+Each run writes `xbr-<date>-<time>-<pid>.xbr`, a plain sequence of 232-byte samples. The field table, offsets and
+flags are in [xcx_bridge_format.h](../runtime/xcx_bridge_format.h), all little-endian, no pointers and no game memory.
+Every sample repeats its magic (`XBRS`), version, size and game build, so a reader rejects a foreign or cut-off record
+before it reads a field, and the same record can later be a shared-memory snapshot. Per sample:
+
+| Group | Fields |
+| --- | --- |
+| Format | magic, version, byte count, game build |
+| Lifetime | session ID (random per run), scene counter, zone, flags (`loaded`, `zone` read, ...) |
+| Timing | sequence number, the leader's game update ID, the camera's two update IDs (below), render frame ID, monotonic ns of the leader sample and of the camera, samples dropped before this one |
+| View | the 24 floats of `scene_camera_get`, the viewport the scene's draws set (before upscaler jitter) and the render target's size |
+| Leader | `dev_warp_player_pos` and `dev_warp_player_facing`, each with its own validity flag |
+
+**Clocks.** The game update ID counts the game's frame updates since recording began. The leader is sampled at the
+update hook's entry (dev_warp.c `rt_dev_warp_frame`), so sample *U* is the state the updates before *U* left. The
+render frame ID counts presents. Each GPU submission carries two update IDs through the replay
+(vk_backend.c `vk_be_submit`, scene_camera.c `scene_camera_submit_update`): the update it was queued in, and the update
+in which the game's render job recorded the command lists it replays (render_lists.c `rt_render_job` and
+`rt_render_list_flip` stamp the job's slot and hand it on at the flip). The camera found in its draws keeps both.
+
+**Pairing.** In every recorded run the two IDs are equal: the job records a frame's lists and the render thread
+submits them within the same update. A sample pairs the leader of update *U* with the camera of update *U* (flags
+`paired` and `approx`). A leader sample waits up to four updates for its camera; after that it takes the newest
+camera without `paired`. The pairs stay marked approximate: the IDs prove which update recorded the draw batch, but
+not at what point of that update the job read the camera and the actors. What was measured (route below, 64 s, 3,823
+samples):
+
+- The camera's values match the world probe's `cam:` lines exactly: 3,315 of 3,562 lines were found in the recording
+  with the same position and look, and yaw, pitch and field of view differ by at most 0.005° (print rounding). The
+  rest are frames the recorder did not sample (26 gaps in the render frame IDs, when two frames fell in one update)
+  and frames during loads.
+- The leader matches the probe's `player` while standing (0.001, print rounding) and turning (exact). While running
+  the probe's leader is exactly one update of movement ahead (0.43 units at that pace): the probe reads the leader when
+  it logs, the recording takes the leader of the camera's update. Larger differences appear only on teleport and load
+  frames.
+- A warp of 60 units within the zone: the first leader sample at the new place is update *U*, the first camera there
+  was recorded in update *U* + 1. The game's camera follows the leader one update late. In the update the warp is asked
+  for, one frame's camera sat at the target before the leader moved, so a teleport is not a clean timing mark on its
+  own.
+
+To verify the pairing, find a mark in the picture itself: a landmark whose screen position follows the leader, with
+the camera fixed. Until then `approx` stays set; the raw IDs are recorded, so a reader can pair again with another
+offset.
+
+**Scenes.** The field counts as loaded while the game is in the world, the leader is present and the party's ready
+flag (main+0x1df5950 bit 0) is set. Each time it becomes loaded the scene counter goes up and a `scene_start` sample
+marks it. That happens for a fast travel, for the game's map jump that reloads the same map, and for a save load. A
+camera whose submission was queued before the scene began is never attached to it, and samples during the load carry
+no camera and no leader. The first scene can begin while the zone still reads 0; the zone flag says only that the read
+worked, since the open sea is zone 0 too.
+
+**Checks.** `tests/xcx_bridge_test.py` writes synthetic samples through the header (`tests/xcx_bridge_check.c`) and
+reads them back: offsets and byte order, the camera as `cam_read` derives it, scene starts, a stale camera, a cut-off
+last sample, and the refusals of a wrong magic, version or size. In the game, the plan
+`tools/input/plans/xcx_bridge_route.txt` stands, runs, turns, runs while turning, warps 60 units, warps 600 units (a
+reload of the map) and fast travels, with the world probe logging the camera every present:
+
+~~~powershell
+python tools/run_game.py <build> --plan tools/input/plans/xcx_bridge_route.txt --fast-title --env XCX_BRIDGE_RECORD=<absolute folder> --env XCX_CAM_LOG=1 --env XCX_AUDIO=none --env XCX_VOLUME=0 --expect "xcx bridge: scene 3 begins"
+python tools/xcx_bridge_read.py <recording>.xbr                       # summary; exit code 1 if a check fails
+python tools/xcx_bridge_read.py <recording>.xbr --probe <run>/xcx.log # against the world probe
+python tools/xcx_bridge_read.py <recording>.xbr --lag                 # the camera's delay after a teleport
+~~~
+
 ## Proposed pull requests and independent tests
 
 Each row is a separate proposal. Agree on the order in Discussion and open the
@@ -175,7 +251,7 @@ first piece before building the next. Keep the experiment off by default.
 
 | Order | Change | How to test it before the next change |
 | --- | --- | --- |
-| 1 | Record camera and leader samples with their source IDs on 2.0.0. | Compare against world-probe logs while stationary, running, turning and fast travelling. Verify no recording when disabled, no stale scene after load and safe refusal on unsupported builds. |
+| 1 | Record camera and leader samples with their source IDs on 2.0.0 ([The recording](#the-recording)). | Compare against world-probe logs while stationary, running, turning and fast travelling. Verify no recording when disabled, no stale scene after load and safe refusal on unsupported builds. |
 | 2 | Add the local snapshot transport and a console reader. | Replay synthetic samples. Stall, disconnect and restart the reader. Check for torn reads, invalid versions and blocked game frames. |
 | 3 | Add the Unreal grid, camera and capsule viewer. | Replay a synthetic axis test that includes a left/right landmark pair, so a mirrored basis shows at once, then compare live views. Aim for at most two pixels of static landmark error at 1080p. Measure moving error separately. |
 | 4 | Convert and place one local shoreline sample. | Compare three landmarks, the waterline and player foot contact at two camera angles. Reload the area twice. |
