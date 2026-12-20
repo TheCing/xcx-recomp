@@ -2,6 +2,7 @@
 #include "coop_native_skell.h"
 #include "coop_native_admission.h"
 #include "coop_native_enemies.h"
+#include "coop_native_guest_enemies.h"
 #include "coop_native_enemy_floor.h"
 #include "coop_native_combat_runtime.h"
 #include "coop_native_enemy_action_observe.h"
@@ -1267,11 +1268,13 @@ int xcx_native_enemies_natural_pop_check(Cpu *c){
    Zero in the modules' state before the first session, so the state restore also clears it. */
 static _Atomic int guest_joined;
 void xcx_native_enemies_guest_joined(int joined){atomic_store_explicit(&guest_joined,joined!=0,memory_order_relaxed);}
+int xcx_native_enemies_guest_in_session(void){return atomic_load_explicit(&guest_joined,memory_order_relaxed);}
 int xcx_native_enemies_natural_spawn(Cpu *c){
     if(!c || !xcx_native_enemy_natural_enabled() || c->x[30]!=MAIN(0x384bac) || (uint32_t)c->x[6])return 0;
     const char *mode=cfg_get("XCX_NATIVE_ENEMIES");
     if(mode && !strcmp(mode,"receive")){
         if(!atomic_load_explicit(&guest_joined,memory_order_relaxed))return 0;
+        if(xcx_native_guest_enemies_spawn(c))return 0;   /* far from the host: the guest's own (coop_native_guest_enemies.c) */
         natural_turned++;return 2;
     }
     if(!mode || strcmp(mode,"spawn"))return 0;
@@ -1346,6 +1349,8 @@ int xcx_native_enemies_natural_created(Cpu *c){
     if(!c || !xcx_native_enemy_natural_enabled())return 0;
     const char *mode=cfg_get("XCX_NATIVE_ENEMIES");
     uint64_t actor=c->x[24];
+    if(mode && !strcmp(mode,"receive") && atomic_load_explicit(&guest_joined,memory_order_relaxed))
+        xcx_native_guest_enemies_created(actor);   /* in a session only the guest's own far placements are made */
     /* V181: entries already promoted or gone (state 1/2) are reused, so a
        long session keeps recording local spawns (the list held 96 for ever). */
     unsigned free_local=local_count;

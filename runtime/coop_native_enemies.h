@@ -46,6 +46,7 @@ int xcx_native_enemies_engagement(Cpu *);
 int xcx_native_enemies_natural_spawn(Cpu *);
 /* The guest is in a session (its own placements are turned away) or not (they are the game's own). */
 void xcx_native_enemies_guest_joined(int joined);
+int xcx_native_enemies_guest_in_session(void);
 int xcx_native_enemies_natural_created(Cpu *);
 /* The table of local placements is carried across session_state's restore (see the definitions):
    take before it, put after it. */

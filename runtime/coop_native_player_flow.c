@@ -4,6 +4,7 @@
 #include "coop_native_enemy_action.h"
 #include "coop_native_cost.h"
 #include <stdio.h>
+#include <math.h>
 #include "coop_native_player_flow.h"
 #include "coop_native_player_creation.h"
 #include "coop_native_party_slot.h"
@@ -34,6 +35,7 @@ unsigned xcx_native_player_flow_slot(void){return remote_slot;}
 #include "layout.h"
 #include "platform/platform.h"
 #include "coop_native_enemy_spec.h"
+#include "coop_native_skell.h"
 #include <stdatomic.h>
 #include <string.h>
 #define MAIN(x) (MOD_MAIN_BASE+UINT64_C(x))
@@ -1649,6 +1651,22 @@ int xcx_native_player_flow_dispatch_roster(const void *bytes,size_t size,void *o
     atomic_flag_clear_explicit(&lock,memory_order_release);return result;
 }
 const char *xcx_native_player_flow_refusal(void){return flow.refusal;}
+/* Where the other player is, for this game's own enemies (coop_native_guest_enemies.c): its Skell's place while it
+   reports riding (coop_native_skell.c xcx_native_skell_teammate_place), else its character's actor while that is
+   still the bound remote player, else the position the party list keeps for the slot it holds here (entry +0xd50,
+   the one the minimap's arrow for it follows, coop_map_markers.c). 0 while none is known. */
+static int finite3(const float xyz[3]){return isfinite(xyz[0]) && isfinite(xyz[1]) && isfinite(xyz[2]) && (xyz[0]!=0.0f || xyz[2]!=0.0f);}
+int xcx_native_player_flow_teammate_place(float xyz[3]){
+    if(!xyz || !flow.enabled)return 0;
+    int where=xcx_native_skell_teammate_place(xyz);
+    if(where==2 && finite3(xyz))return 1;
+    if(where==1 && flow.ready && flow.remote_handle && resolve(flow.remote_handle)==flow.remote_actor &&
+       rd(flow.remote_actor+0x50,xyz,12) && finite3(xyz))return 1;
+    uint64_t holder=0,owner=0;uint8_t present=0;
+    if(!remote_slot || remote_slot>3 || !rd(MAIN(0x1d55158),&holder,8) || !rd(holder,&owner,8) || !owner)return 0;
+    uint64_t entry=owner+0x1d240+(uint64_t)remote_slot*0xdd0;   /* the party list (coop_map_markers.c party_entry) */
+    return rd(entry+0xdb6,&present,1) && present && rd(entry+0xd50,xyz,12) && finite3(xyz);
+}
 int xcx_native_player_flow_remote_hp(int32_t *hp){
     /* Read only: the remote player's current HP from its native battle class. */
     if(!hp || !flow.enabled || !flow.ready || !flow.remote_actor)return 0;

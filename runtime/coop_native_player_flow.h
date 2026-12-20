@@ -39,6 +39,7 @@ int xcx_native_player_flow_dispatch_roster(const void *,size_t,void *out,size_t 
 const char *xcx_native_player_flow_refusal(void);
 /* Read only: the remote player's current HP (1 if known). */
 int xcx_native_player_flow_remote_hp(int32_t *hp);
+int xcx_native_player_flow_teammate_place(float xyz[3]);   /* the other player's Skell or character, 0 unknown */
 int xcx_native_player_flow_strip_removal(const void *bytes,size_t size,void *out,size_t capacity,size_t *out_size);
 int xcx_native_player_flow_send_roster(const void *,size_t,void *out,size_t capacity,size_t *out_size);
 int xcx_native_player_flow_receive_roster(uint64_t peer,const void *,size_t,

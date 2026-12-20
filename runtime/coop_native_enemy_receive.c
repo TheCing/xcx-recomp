@@ -1,6 +1,8 @@
 #include "coop_native_skell.h"
 #include "coop_native_admission.h"
 #include "coop_native_enemy_receive.h"
+#include "coop_native_enemies.h"
+#include "coop_native_guest_enemies.h"
 #include "coop_native_battle_start.h"
 #include "coop_native_enemy_spec.h"
 #include "coop_native_enemy_floor.h"
@@ -1625,5 +1627,6 @@ int xcx_native_enemy_receive_controller(Cpu *c,uint64_t controller,unsigned role
     }
     if(role==2&&native_receive()&&c&&c==kern_cpu()&&!closing)claim_unclaimed(c);
     if(role==2)copies_near();
+    if(role==2&&c&&c==kern_cpu()&&!closing)xcx_native_guest_enemies_tick(c,xcx_native_enemies_guest_in_session());
     return quiet;
 }

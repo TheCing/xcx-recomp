@@ -35,8 +35,9 @@ for that path; it stays uncommitted until that is decided.
   The host also publishes its AI companions, which the game itself never does (a mission's party holds only humans).
 - **Enemies.** The host owns them. Its placement spawns go down the game's own network-enemy path (type 4; the
   "network argument" of main+0x384c60), and enemies that existed before the session are promoted through main+0x443de8.
-  The guest's own spawns are turned away, and its enemies are the game's own remote copies (main+0x124360). There are
-  48 shared slots, nearest first, because the game's remote-enemy list holds only 64. Identity is the game's 64-bit
+  Near the host the guest's own spawns are turned away, and its enemies are the game's own remote copies
+  (main+0x124360); far from the host the guest keeps its own (see "The guest's own enemies"). There are 63 shared
+  slots (slot 0 is the session's anchor), nearest first, because the game's remote-enemy list holds only 64. Identity is the game's 64-bit
   network id: the top 16 bits say whose object it is (1 host, 2 guest).
 - **Combat.** At the point where the game would discard the battle-record pool, the mod calls the game's own publisher
   instead (main+0x4579b0 becomes main+0x457900). The guest's hits, the enemies' attacks and both players' arts then go
@@ -111,10 +112,12 @@ The mod is the 0.1.22 tree plus additions. Master is 401 commits past v0.1.22.
      alone (see "Solo fast travel" below).
    - **Requesting a fast travel**, as in Elden Ring's Seamless Co-op: a player asks, the host agrees, and the party
      travels. Done (see "Request fast travel" below).
-   - **Enemy render range.** Enemies seem to appear late; first find out whether that is the game's own distance
-     (solo play too) or co-op's.
-   - **Enemies for each player.** Each human player gets their own enemy pool, so up to four players can split up
-     across the map. Today the host owns and shares every enemy.
+   - **Enemy render range.** Enemies seemed to appear late. It was the game's own rule, in solo play too: new enemies
+     wait while others are still leaving. Done: the "Enemies appear while moving" setting (docs/world-detail.md).
+   - **Enemies for each player.** Each human player gets their own enemies, so the players can split up across the
+     map. Part 1 done: a guest far from the host has its own enemies, which the host neither sees nor fights (see
+     "The guest's own enemies" below). Still to do: sharing them with the host, and meeting up while both players
+     have enemies around them.
    - **NVIDIA features** such as ray-traced global illumination: a renderer feature for master, not co-op.
 
 ## Playing online
@@ -356,8 +359,42 @@ Tested with two games on one computer: the guest fast travelled from FN Site 116
 the host stayed at FN Site 116 without a load; then the host travelled to FN Site 102, the guest's game did not
 rebuild its world, and the host's Skell and enemies appeared next to the guest. Both games kept the link. While the
 guest stood alone at FN Site 102 its minimap showed no enemies: the host owns every enemy and shares those near
-itself ("Enemies for each player" above). Not yet tried: a travel into an interior (see "Interiors" below), and a
+itself. That is fixed: see "The guest's own enemies" below. Not yet tried: a travel into an interior (see "Interiors" below), and a
 travel during a battle the other player is in.
+
+### The guest's own enemies
+
+The host owns the enemies of the session and shares those nearest itself. The guest used to turn its own placements
+away, so a guest that went off alone found an empty world. Now the guest's game keeps a placement it makes more than
+400 m (in the ground plane) from the host as an ordinary enemy of its own, as in single-player play
+(runtime/coop_native_guest_enemies.c, called from coop_native_enemies.c xcx_native_enemies_natural_spawn). The host's
+spawners place enemies up to about 400 m out, so nearer placements are still turned away and the host's copies are
+the only enemies around the host.
+
+- The host does not see the guest's own enemies, and a fight with one is the guest's alone. Sharing them is the next
+  part of "Enemies for each player".
+- When the host comes within 350 m of one of the guest's own enemies, the guest retires it with the game's own
+  request (main+0x1ef7e0, as the host retires far shared enemies), once it is idle: full HP and no battle with
+  anyone. A fight already running ends first. Its spawner asks again later, and that placement, now near the host,
+  is turned away, so the host's copy of it is the only one. The 50 m between the two distances keeps an enemy at the
+  edge from being placed and retired over and over.
+- Where the host is: its Skell while it rides (coop_native_skell.c xcx_native_skell_teammate_place), else its
+  character, else the place the guest's party list keeps for it, the one its minimap arrow follows
+  (coop_native_player_flow.c xcx_native_player_flow_teammate_place). While none is known, placements are turned
+  away and nothing is retired, as before.
+- `native_guest_enemies = off` in the guest's xcx.ini (`XCX_NATIVE_GUEST_ENEMIES`) turns this off: the guest turns
+  every placement away.
+
+Tested with two games on one computer, the host riding its Skell at FN Site 116:
+
+- The guest fast travelled alone to FN Site 102, about 3.6 km away. It placed 36 enemies of its own and its minimap
+  showed them, where before it showed none.
+- The host then travelled to FN Site 102. The guest retired 34 of its own enemies within about 10 s and received 36
+  of the host's shared copies, 20 of them within 150 m.
+- The guest travelled back to FN Site 116 alone and placed its own enemies there again.
+
+No crash or fault in either game. Not yet tried: a fight with one of the guest's own enemies, and a guest walking (not
+travelling) towards the host.
 
 ### Request fast travel
 
