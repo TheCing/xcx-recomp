@@ -13,6 +13,7 @@
 #ifndef XCX_COOP_TRAVEL_REQUEST_UI_H
 #define XCX_COOP_TRAVEL_REQUEST_UI_H
 #include "cpu.h"
+#include <stddef.h>
 
 enum { XCX_TRAVEL_UI_TEXT_MAX = 159, XCX_TRAVEL_UI_LABEL_MAX = 31, XCX_TRAVEL_UI_TOAST_MAX = 46 };
 
@@ -60,6 +61,12 @@ int xcx_coop_travel_ui_travel(Cpu *c, unsigned destination);
 /* As xcx_coop_travel_ui_travel, but only through the held map action: 1 when the map that asked for `destination` is
    still open and its own travel began (the map closes as after any fast travel); 0 otherwise, nothing done. */
 int xcx_coop_travel_ui_travel_held(Cpu *c, unsigned destination);
+
+/* The name of a fast travel destination as the game's map shows it ("FN Site 102"), from the game's own tables.
+   1 and the name in out, when it is printable ASCII that fits; 0 and an empty out otherwise. Game thread. */
+int xcx_coop_travel_ui_place_name(Cpu *c, unsigned destination, char *out, size_t cap);
+/* This game's player's name (the avatar's), with the same rules. Any thread. */
+int xcx_coop_travel_ui_own_name(char *out, size_t cap);
 
 /* Hook at the entry of the menus' two pad readers the game's choice window uses, main+0x40b93c and main+0x40ba84
    (recomp/coop_hooks.py). While a window of ours is up the game itself gets no input (runtime/input.c input_lease),

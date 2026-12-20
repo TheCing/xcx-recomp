@@ -37,6 +37,7 @@
 #include "platform/platform.h"
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #define MAIN(x) (MOD_MAIN_BASE + UINT64_C(x))
 #define HOST(x) ((uint64_t)(uintptr_t)(x))
@@ -66,6 +67,85 @@ static uint64_t call(Cpu *c, uint64_t fn, int n, uint64_t a, uint64_t b) {
     __builtin_ia32_ldmxcsr(mxcsr);
 #endif
     return result;
+}
+
+static uint64_t call4(Cpu *c, uint64_t fn, uint64_t a, uint64_t b, uint64_t d, uint64_t e) {
+    Cpu saved = *c;
+#if defined(__aarch64__)
+    uint64_t fpcr = rt_get_fpcr(), fpsr = rt_get_fpsr();
+#else
+    unsigned mxcsr = __builtin_ia32_stmxcsr();
+#endif
+    c->sp = (c->sp - 0x100) & ~UINT64_C(15);
+    uint64_t result = rt_call(c, fn, 4, a, b, d, e);
+    *c = saved;
+#if defined(__aarch64__)
+    rt_set_fpcr(fpcr); rt_set_fpsr(fpsr);
+#else
+    __builtin_ia32_ldmxcsr(mxcsr);
+#endif
+    return result;
+}
+
+/* Copies a guest C string of printable ASCII into out; 0 (out empty) when it is missing, empty, longer than cap - 1
+   or holds anything else (a name in another script: the caller words its text without it). */
+static int ascii_copy(uint64_t p, char *out, size_t cap) {
+    char text[64] = {0};
+    out[0] = 0;
+    if (!p || cap < 2 || !rd(p, text, sizeof text - 1)) return 0;
+    size_t n = strnlen(text, sizeof text);
+    if (!n || n >= cap) return 0;
+    for (size_t i = 0; i < n; i++) if (text[i] < 32 || text[i] > 126) return 0;
+    memcpy(out, text, n + 1);
+    return 1;
+}
+
+/* The name of a fast travel destination as the map shows it ("FN Site 103"). The destination is a row of
+   FLD_SkipTravel. Names are rows of fieldnamelist_ms, whose name cell is the text; the table by name is main+0xc7554
+   and a cell main+0x3ddfe4(table, column, row, type), with type 2 for a 16-bit number and 7 for text.
+   - The map's place window (main+0x3868a0) names a row of FLD_Location by its Loc_name cell. The place's fast travel
+     destination is its SkipTravel_id cell (main+0x387120), so the place is the first FLD_Location row with that
+     destination. A table's rows run from the number at +0x10 of the table for the count at +0xc, as the place
+     window walks them.
+   - No such place: FLD_SkipTravel's own loc_name cell, the way the game's location banner gets it (main+0xcba08). For
+     an FN site that is the landmark around it ("Green Threshold" for FN Site 103), so it comes second.
+   The names are the main module's own strings, checked before use. */
+enum { MAX_PLACE_ROWS = 4096 };
+int xcx_coop_travel_ui_place_name(Cpu *c, unsigned destination, char *out, size_t cap) {
+    static const struct { uint32_t at; const char *text; } names[] = {
+        {0x17b4e8f, "FLD_SkipTravel"}, {0x177f349, "fieldnamelist_ms"}, {0x177706f, "loc_name"}, {0x17c9707, "name"},
+        {0x178f84e, "FLD_Location"}, {0x17e68b0, "Loc_name"}, {0x17de0c8, "SkipTravel_id"}};
+    if (!out || !cap) return 0;
+    out[0] = 0;
+    if (!c || !destination || destination > 0xffff) return 0;
+    for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++)
+        if (memcmp((const void *)(uintptr_t)(MOD_MAIN_BASE + names[i].at), names[i].text, strlen(names[i].text) + 1)) return 0;
+    uint64_t list = call(c, MAIN(0xc7554), 1, MAIN(0x177f349), 0);
+    if (!list) return 0;
+    uint64_t places = call(c, MAIN(0xc7554), 1, MAIN(0x178f84e), 0);
+    uint32_t first = 0, count = 0;
+    if (places && plat_mem_read(places + 0x10, &first, 4) && plat_mem_read(places + 0xc, &count, 4) &&
+        count <= MAX_PLACE_ROWS && first <= 0xffff)
+        for (uint32_t row = first; row < first + count; row++) {
+            if (((unsigned)call4(c, MAIN(0x3ddfe4), places, MAIN(0x17de0c8), row, 2) & 0xffff) != destination) continue;
+            unsigned message = (unsigned)call4(c, MAIN(0x3ddfe4), places, MAIN(0x17e68b0), row, 2) & 0xffff;
+            if (message && ascii_copy(call4(c, MAIN(0x3ddfe4), list, MAIN(0x17c9707), message, 7), out, cap)) return 1;
+            break;
+        }
+    uint64_t travel = call(c, MAIN(0xc7554), 1, MAIN(0x17b4e8f), 0);
+    if (!travel) return 0;
+    unsigned message = (unsigned)call4(c, MAIN(0x3ddfe4), travel, MAIN(0x177706f), destination, 2) & 0xffff;
+    if (!message) return 0;
+    return ascii_copy(call4(c, MAIN(0x3ddfe4), list, MAIN(0x17c9707), message, 7), out, cap);
+}
+
+/* This game's player's name: the game data's avatar, *(main+0x1dc1408) + 0xf8, starts with it (at most 31 bytes; the
+   online squad record main+0x4e742c copies it from there). */
+int xcx_coop_travel_ui_own_name(char *out, size_t cap) {
+    if (!out || !cap) return 0;
+    out[0] = 0;
+    uint64_t data = ptr(MAIN(0x1dc1408));
+    return data ? ascii_copy(data + 0xf8, out, cap) : 0;
 }
 
 static uint64_t message_manager(void) {
@@ -338,8 +418,26 @@ static void map_tick(Cpu *c) {
        <serial> ask <text>        the choice window with Yes and No ("\n" in the text is a line break)
        <serial> withdraw          closes it
        <serial> toast <text>      the toast
+       <serial> party <id>        as if the player had picked "Ask the party" for fast travel destination <id> on
+                                  the map (for destinations the test cannot reach by moving the map's cursor)
+       <serial> places            logs every place of FLD_Location that has a fast travel destination, with its
+                                  name (xcx_coop_travel_ui_place_name)
    The answer and an "Ask the party" pick belong to coop_travel_request.c, which reads them. Without the setting
    this does nothing. */
+static void test_places(Cpu *c) {
+    uint64_t places = call(c, MAIN(0xc7554), 1, MAIN(0x178f84e), 0);
+    uint32_t first = 0, count = 0;
+    if (memcmp((const void *)(uintptr_t)(MOD_MAIN_BASE + 0x178f84e), "FLD_Location", 13) ||
+        memcmp((const void *)(uintptr_t)(MOD_MAIN_BASE + 0x17de0c8), "SkipTravel_id", 14) || !places ||
+        !plat_mem_read(places + 0x10, &first, 4) || !plat_mem_read(places + 0xc, &count, 4) || count > MAX_PLACE_ROWS)
+        return;
+    for (uint32_t row = first; row < first + count; row++) {
+        unsigned destination = (unsigned)call4(c, MAIN(0x3ddfe4), places, MAIN(0x17de0c8), row, 2) & 0xffff;
+        char name[64];
+        if (destination && xcx_coop_travel_ui_place_name(c, destination, name, sizeof name))
+            rt_log("co-op travel ui: TEST AID place %u: destination %u \"%s\"", row, destination, name);
+    }
+}
 static void test_tick(Cpu *c, unsigned role) {
     static const char *path; static int looked; static uint64_t last_ms; static unsigned long long handled;
     if (!looked) { looked = 1; path = cfg_get("XCX_TEST_TRAVEL_FILE"); }
@@ -362,6 +460,8 @@ static void test_tick(Cpu *c, unsigned role) {
             int known = 1;
             if (!strcmp(word, "ask")) rt_log("co-op travel ui: TEST AID role %u request %llu: ask returned %d", role, serial, xcx_coop_travel_ui_ask(c, rest, "Yes", "No"));
             else if (!strcmp(word, "withdraw")) xcx_coop_travel_ui_withdraw(c);
+            else if (!strcmp(word, "party")) { party_destination = (unsigned)strtoul(rest, NULL, 10); party_waiting = party_destination != 0; }
+            else if (!strcmp(word, "places")) test_places(c);
             else if (!strcmp(word, "toast")) rt_log("co-op travel ui: TEST AID role %u request %llu: toast returned %d", role, serial, xcx_coop_travel_ui_toast(c, rest));
             else known = 0;
             if (known) handled = serial;

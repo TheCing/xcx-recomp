@@ -162,10 +162,10 @@ int xcx_native_session_transport_remote_environment(const XcxNativeSessionTransp
 #define XCX_NATIVE_AREA_BYTES 8
 int xcx_native_session_transport_set_area(XcxNativeSessionTransport *,const char *map);
 int xcx_native_session_transport_remote_area(const XcxNativeSessionTransport *,char *map);
-/* A party fast travel, asked and answered (coop_travel_request.c): each game's latest trip state, 8 bytes,
+/* A party fast travel, asked and answered (coop_travel_request.c): each game's latest trip state, 40 bytes,
    repeated with every heartbeat by both roles; NULL stops sending it. The other game's latest, once any was
-   received, through remote_trip. An older build ends the link on this message kind (13). */
-#define XCX_NATIVE_TRIP_BYTES 8
+   received, through remote_trip. A build with another size ends the link on this message kind (13). */
+#define XCX_NATIVE_TRIP_BYTES 40
 int xcx_native_session_transport_set_trip(XcxNativeSessionTransport *,const unsigned char *bytes);
 int xcx_native_session_transport_remote_trip(const XcxNativeSessionTransport *,unsigned char *bytes);
 /* V274: the guest's latest boss placement request that its own game made and

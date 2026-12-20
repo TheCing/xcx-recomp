@@ -201,6 +201,12 @@ as the host's Tailscale address or MagicDNS name; then what is typed in the game
   on arrival (main+0x130864 sets it; the fast travel main+0x128bc0 leaves it 0). It is now set only when the
   player rides at that moment, or at a join to a host that rides (`coop_native_fast_travel.c` travel_byte33).
   Before, every rebuild after a session and every join put both players into their Skells.
+- The join's coordinate travel waits while the guest's map screen is open, and the guest's game gets no input from
+  0.3 seconds before it until the travel is done (`coop_native_fast_travel.c` xcx_native_fast_travel_join and
+  join_check). When the guest opened its map just as the travel began, the game built the world at the host
+  but left the guest's player where its save had put it. The world kept its "travel pending" bit
+  (*(main+0x1df5960)+0x10, bit 0x4), so main+0xf0b44 refused every fast travel after that. The log says how each
+  join's travel ended ("native join: the join's travel is done ...").
 - A copy that dies in the ordinary way on the guest gives its reference back like a closed one
   (`coop_native_enemy_receive.c` owner_release): at once when its object is unregistered, else after the
   session. Before, each death kept one reference until the process ended.
@@ -361,11 +367,15 @@ ask the party to come along?" with Travel alone, Ask the party and Cancel (B can
 - **Travel alone** is the solo fast travel above.
 - **Ask the party** on the host travels at once, and the guest repeats the travel.
 - **Ask the party** on the guest sends a request and shows the toast "Fast travel request sent to the host." The
-  host's game shows the game's own Yes/No window, "Your partner asks to fast travel the party. Travel together?"
-  Yes makes the host's fast travel to that FN site, and the guest repeats it; a guest still on its map travels
-  through the map's own Fast Travel, so its map closes as usual. No, B, or no answer within 20 seconds: no one
-  travels, and the guest gets "The host declined the fast travel." A guest that hears nothing in 25 seconds
-  withdraws the request ("No answer from the host.").
+  host's game shows the game's own Yes/No window, "<guest's name> asks to fast travel the party to <place>. Travel
+  together?", with the place named as the map names it ("FN Site 103", "Barracks Interior"). Yes makes the host's
+  fast travel to that place, and the guest repeats it; a guest still on its map travels through the map's own Fast
+  Travel, so its map closes as usual. Otherwise no one travels and the guest gets a notice:
+  - No or B: "The host declined the fast travel."
+  - No answer within 20 seconds: "The host didn't answer the fast travel request."
+  - Yes while the game refuses fast travel (the host in a battle, or on a screen such as Battle Spoils): "The host
+    can't fast travel right now."; the host gets "Fast travel is not available right now."
+  A guest that hears nothing in 25 seconds withdraws the request ("No answer from the host.").
 - While a window is up the game under it gets no input (`runtime/input.c` input_lease), so the stick moves only the
   window's cursor, not the map or the player's character.
 
@@ -380,24 +390,27 @@ The pieces:
   main+0x8cd234, are answered from the pad. Without a running session the hook passes through, so offline play is
   unchanged.
 - `runtime/coop_travel_request.c` is the request and its answer. Each game repeats its latest trip state with every
-  heartbeat in a new session message, TRIP (kind 13, 8 bytes: kind, answer, request number, destination). **An older
-  build ends the link on this message**, so both players need this build.
+  heartbeat in a new session message, TRIP (kind 13, 40 bytes: kind, answer, request number, destination, and the
+  asking player's name). **A build with a different TRIP ends the link on this message**, so both players need the
+  same build.
+- The place's name: the FLD_Location row whose SkipTravel_id is the destination, its Loc_name, read through the
+  game's own table reader as the map's place window does (`runtime/coop_travel_request_ui.c`
+  xcx_coop_travel_ui_place_name). The player's name is the game data's avatar name.
 - `runtime/coop_native_fast_travel.c`: xcx_native_fast_travel_party_next marks the host's next original fast travel
   as a party travel, which the world message carries to the guest as before solo fast travel.
 
-Tested with two games on one computer: the host chose Ask the party at FN Site 116 and both games arrived at FN
-Site 102. The guest asked for FN Site 102 and FN Site 103; with Yes both games travelled together and the guest's
-map closed by itself; with No and with no answer nobody moved and the guest got the notice. Travel alone still
-travels one player.
+Tested with two games on one computer:
 
-Gaps:
-
-- The host's question names neither the guest nor the place.
-- A guest that joins from far away (the join's coordinate travel, `runtime/coop_native_fast_travel.c`
-  xcx_native_fast_travel_join) can find its fast travel refused until its next travel: the world's state word,
-  *(main+0x1df5960)+0x10, keeps bit 0x4 after that travel, and main+0xf0b44 refuses while it is set. A party travel
-  started by the host clears it. Seen once in five joins.
-- Not tried: a request during a battle, with another menu open on the host, or into an interior.
+- The host chose Ask the party at FN Site 116 and both games arrived at FN Site 102.
+- The guest asked for FN Site 102 and FN Site 103. With Yes both games travelled together and the guest's map
+  closed by itself. With No and with no answer nobody moved and the guest got the notice.
+- The host's question named the guest and "FN Site 102", "FN Site 103" and "Barracks Interior".
+- With the host's main menu open, Yes closed the menu and both games travelled.
+- During a battle, and on Battle Spoils, Yes was refused by the game: nobody moved, and both players got a notice.
+- Into an interior: both games arrived in Barracks Interior.
+- Travel alone still travels one player.
+- The test aid (`XCX_TEST_TRAVEL_FILE`, `runtime/coop_travel_request_ui.c` test_tick) can pick Ask the party for any
+  destination ("party <id>") and list every place with its name ("places").
 
 ### Between two homes
 

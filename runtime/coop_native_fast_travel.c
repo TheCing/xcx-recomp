@@ -3,6 +3,9 @@
 #include "coop_native_follower_models.h"
 #include "coop_native_admission.h"
 #include "coop_native_fast_travel.h"
+#include "battle_actors.h"
+#include "input.h"
+#include "coop_map_markers.h"
 #include "coop_travel_request_ui.h"
 #include "coop_native_rewards.h"
 #include "coop_native_players.h"
@@ -319,6 +322,17 @@ static void location_watch(void){
    travel rebuilds its world at the host's restart point, as at the join.
    after_rebinds < 0: at once (only "no reset in progress" is waited for). */
 static int join_submitted,join_again,join_at_once;static unsigned join_after_rebinds;
+/* The join's travel and the map screen. When the guest's map opened just as the join's travel began, the original
+   took the request, set the world's "travel pending" bit (bit 0x4 of *(main+0x1df5960)+0x10) and built the world at
+   the host, but never moved the guest's own player, which stayed where its save had left it; main+0xf0b44 then
+   refused every fast travel while the bit stayed set. Asking for the travel again changed nothing (runs of
+   2026-12-20: reproduced by pressing Y as the join happened). So the join's travel waits until the map screen has
+   not run for JOIN_MAP_QUIET_MS, and the game gets no input (runtime/input.c input_lease) from JOIN_LEASE_LEAD_MS
+   before the travel until the travel is done or JOIN_CHECK_MS have passed; join_check logs how it ended. */
+static struct { float xyz[3]; int sent; uint64_t at_ms,hold_ms; } join_trip;
+enum { JOIN_CHECK_MS=15000, JOIN_MAP_QUIET_MS=500, JOIN_LEASE_LEAD_MS=300, JOIN_LEASE_MS=500 };
+#define JOIN_NEAR 150.0f
+static void join_lease(void){input_lease(plat_now_ns()+JOIN_LEASE_MS*UINT64_C(1000000));}
 /* Request byte +0x33 of a coordinate travel. A travel with the byte 1, as the original's coordinate warp
    main+0x130864 writes it, puts the player into its Skell: the guest sat in its Skell after every join, and
    both players after every session's end, also when they had been on foot (runs of 2026-12-04 and -05: own
@@ -379,6 +393,24 @@ static int travel_to_place(Cpu *c,float xyz[3],float yaw) {
 #endif
     return 1;
 }
+/* After the join's travel: keeps the game's input held until the world's travel is no longer pending, then logs
+   whether this game's player arrived. */
+static void join_check(Cpu *c) {
+    (void)c;
+    if(!join_trip.sent)return;
+    uint64_t world=0;uint32_t flags=0;float here[3]={0,0,0};
+    int pending=plat_mem_read(MAIN(0x1df5960),&world,8) && world && plat_mem_read(world+0x10,&flags,4) && (flags&4);
+    uint64_t elapsed=plat_now_ms()-join_trip.at_ms;
+    if(pending && elapsed<JOIN_CHECK_MS){join_lease();return;}
+    if(elapsed<2000){join_lease();return;}   /* the original may set the bit a few frames after the request */
+    input_lease(0);join_trip.sent=0;
+    uint64_t own=battle_actor_leader();
+    int far=own && plat_mem_read(own+0x50,here,sizeof here) &&
+        hypotf(hypotf(here[0]-join_trip.xyz[0],here[1]-join_trip.xyz[1]),here[2]-join_trip.xyz[2])>JOIN_NEAR;
+    rt_log("native join: the join's travel %s after %llu ms (world flags %08x, the player at %.0f %.0f %.0f)",
+        pending?"is still pending":far?"ended with the player away from the host":"is done",(unsigned long long)elapsed,
+        flags,here[0],here[1],here[2]);
+}
 /* V441: after a session has ended, this game's world is rebuilt where its own player stands. */
 int xcx_native_fast_travel_here(Cpu *c,uint64_t own_actor,const float last[4]) {
     float xyz[3];
@@ -402,7 +434,7 @@ void xcx_native_fast_travel_join(Cpu *c,uint64_t host_actor) {
         if ((!join_at_once && rebinds<=join_after_rebinds) || resetting) return;
         join_again=0;join_submitted=0;
     }
-    if (join_submitted) return;
+    if (join_submitted) {join_check(c);return;}
     /* V456: the host's place is its Skell's while it rides (coop_native_skell.c
        xcx_native_skell_teammate_place). The travel is the same original coordinate travel;
        only where it goes is taken from the body the host uses. A host on foot is handled
@@ -414,6 +446,16 @@ void xcx_native_fast_travel_join(Cpu *c,uint64_t host_actor) {
         if (!waits++) rt_log("native join: waiting for the host's riding report or its Skell object before the coordinate travel");
         return;
     }
+    /* not while the map screen runs (its input still reaches it); then the game's input is held a moment first */
+    uint64_t map_ms=xcx_coop_map_markers_map_seen_ms(),now_ms=plat_now_ms();
+    if (map_ms && now_ms-map_ms<JOIN_MAP_QUIET_MS) {
+        static unsigned map_waits;
+        if (!map_waits++) rt_log("native join: waiting for the guest's map screen to close before the coordinate travel");
+        join_trip.hold_ms=0;return;
+    }
+    join_lease();
+    if (!join_trip.hold_ms) {join_trip.hold_ms=now_ms;return;}
+    if (now_ms-join_trip.hold_ms<JOIN_LEASE_LEAD_MS) return;
     if (where==2) {
         float yaw=0;
         if (!host_actor || !plat_mem_read(host_actor+0x64,&yaw,sizeof yaw)) return;
@@ -422,6 +464,7 @@ void xcx_native_fast_travel_join(Cpu *c,uint64_t host_actor) {
         if (!travel_to_place(c,xyz,yaw)) {travel_riding=0;return;}
     } else if (!travel_to_actor(c,host_actor,xyz)) return;
     join_submitted=1;
+    memcpy(join_trip.xyz,xyz,sizeof xyz);join_trip.sent=1;join_trip.hold_ms=0;join_trip.at_ms=plat_now_ms();
     rt_log("native join: guest requested original coordinate travel to host %.2f %.2f %.2f (%s)",xyz[0],xyz[1],xyz[2],
         where==2?"the host rides: its Skell's place":"the host is on foot: its character's place");
 }
