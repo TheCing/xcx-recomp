@@ -10,6 +10,8 @@ int xcx_native_enemy_spawn_observe(Cpu *);  /* entry of 384c60 */
 int xcx_native_enemy_create_observe(Cpu *); /* entry of 0fcc90 */
 /* Step 3: 384bcc in f_384aa0, after the placement initialized its enemy (x24). */
 int xcx_native_enemy_natural_created(Cpu *);
+/* 384bac in f_384aa0: the placement path's call to 384c60 returned (x0 its enemy or 0). */
+int xcx_native_enemy_spawn_returned(Cpu *);
 /* Step 3: entry of the placement pop-in guard 37f104. */
 int xcx_native_enemy_natural_pop_check(Cpu *);
 /* V265, read-only: a requested spawner's request (entry of 3835a4), its state at

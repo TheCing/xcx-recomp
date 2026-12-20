@@ -56,6 +56,8 @@ SESSION_SERVICE_SITES = {
     BASE + 0x384c60: ('xcx_native_enemy_spawn_observe', 'coop_native_enemy_spawn_observe.h'),
     BASE + 0xfcc90: ('xcx_native_enemy_create_observe', 'coop_native_enemy_spawn_observe.h'),
     BASE + 0x384bcc: ('xcx_native_enemy_natural_created', 'coop_native_enemy_spawn_observe.h'),
+    # The placement path right after its call to 0x384c60 returns (every return, with or without an enemy).
+    BASE + 0x384bac: ('xcx_native_enemy_spawn_returned', 'coop_native_enemy_spawn_observe.h'),
     BASE + 0x37f104: ('xcx_native_enemy_natural_pop_check', 'coop_native_enemy_spawn_observe.h'),
     # V273: the original publisher of the action pool in place of its discard; session-state records are not queued.
     BASE + 0x4579b0: ('xcx_native_action_sender_discard', 'coop_native_action_sender.h'),
@@ -219,6 +221,7 @@ CONTRACTS = ((SITE, ENTRY, END), (PRE_SITE, PRE_ENTRY, PRE_END),
              (BASE + 0x384c60, BASE + 0x384c60, BASE + 0x384f70),
              (BASE + 0xfcc90, BASE + 0xfcc90, BASE + 0xfd4b4),
              (BASE + 0x384bcc, BASE + 0x384aa0, BASE + 0x384c60),
+             (BASE + 0x384bac, BASE + 0x384aa0, BASE + 0x384c60),
              (BASE + 0x37f104, BASE + 0x37f104, BASE + 0x37f400),
              (BASE + 0x45e710, BASE + 0x45e710, BASE + 0x45e818),
              (BASE + 0x128bc0, BASE + 0x128bc0, BASE + 0x128dcc),
@@ -417,6 +420,7 @@ WORDS.update({0xbb1f78: 0xd63f0100, 0xbb1f7c: 0xa9446297,
               0xbb2198: 0x940010c2, 0xbb219c: 0xf85f83b6})
 # Milestone 1 step 3: entries of the scripted spawn and the local enemy creator.
 WORDS.update({0x384c60: 0xd10283ff, 0xfcc90: 0xa9ba7bfd, 0x384bc8: 0x940000ea, 0x384bcc: 0x14000002, 0x37f104: 0x79455428})
+WORDS.update({0x384bac: 0xaa0003f8})   # mov x24, x0 after the placement path's call to 0x384c60
 # V187: the hooked entries and the call sites the fast-travel callbacks identify
 # by return address (f0b44's session term and its 0x562be0 call; 0x562ba8's warp).
 WORDS.update({0x45e710: 0xa9bd7bfd, 0x128bc0: 0xd10283ff, 0xf0b44: 0xd100c3ff, 0xf0b48: 0xa9017bfd,

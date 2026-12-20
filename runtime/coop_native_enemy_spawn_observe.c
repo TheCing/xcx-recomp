@@ -1,5 +1,6 @@
 #include "coop_native_enemy_spawn_observe.h"
 #include "coop_native_enemies.h"
+#include "coop_native_guest_enemies.h"
 #include "coop_native_enemy_receive.h"
 #include "coop_native_quest_placement.h"
 #include "cfg.h"
@@ -103,6 +104,7 @@ int xcx_native_enemy_create_observe(Cpu *c){
     return 0;
 }
 int xcx_native_enemy_natural_created(Cpu *c){return xcx_native_enemies_natural_created(c);}
+int xcx_native_enemy_spawn_returned(Cpu *c){xcx_native_guest_enemies_spawn_returned(c);return 0;}
 int xcx_native_enemy_natural_pop_check(Cpu *c){return xcx_native_enemies_natural_pop_check(c);}
 
 /* V265, read-only (investigation doc 5l/5m): the original enemy spawner

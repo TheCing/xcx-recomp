@@ -1489,6 +1489,7 @@ static void claim_unclaimed(Cpu *c){
     }
 }
 int xcx_native_enemy_receive_post_read(Cpu *c){
+    if(c)xcx_native_guest_enemies_read_probe(c->x[0]);
     if(native_receive()&&c)return post_read_native(c);
     /* The dispatching slot whose host id the read object carries; otherwise
        the first dispatching slot, whose original checks then refuse it. */
@@ -1627,6 +1628,6 @@ int xcx_native_enemy_receive_controller(Cpu *c,uint64_t controller,unsigned role
     }
     if(role==2&&native_receive()&&c&&c==kern_cpu()&&!closing)claim_unclaimed(c);
     if(role==2)copies_near();
-    if(role==2&&c&&c==kern_cpu()&&!closing)xcx_native_guest_enemies_tick(c,xcx_native_enemies_guest_in_session());
+    if(role==2&&c&&c==kern_cpu()&&!closing)xcx_native_guest_enemies_tick(c,controller,xcx_native_enemies_guest_in_session());
     return quiet;
 }

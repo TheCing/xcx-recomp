@@ -63,6 +63,39 @@ static void call1(Cpu *c,uint64_t fn,uint64_t a0) {
 #endif
 }
 
+/* TEST AID (XCX_TEST_GUEST_SHARE=1): the first SHARE_TESTS far placements go down the game's network-enemy path
+   (the spawn hook's x6 = 1, as the host shares its own), to learn whether the guest's game makes a network enemy of
+   its own and whether the host's game reads it. Only logs what happens; nothing else uses those enemies. */
+enum { SHARE_TESTS = 3 };
+static unsigned share_tests;
+static _Atomic uint64_t session_controller;   /* the controller the guest's ticks run with */
+static uint64_t share_controller;   /* its +0x10e8 is 1 for the spawn call in progress */
+static int share_test(void) {
+    const char *v=cfg_get("XCX_TEST_GUEST_SHARE");
+    return v && !strcmp(v,"1");
+}
+static void object_report(const char *where,uint64_t object) {
+    uint64_t id=field(object,0x20);uint8_t local=0,state=0;
+    (void)rd(object+0x30,&local,1);(void)rd(object+0x48,&state,1);
+    rt_log("native guest enemies: TEST AID %s: object %llx class main+0x%llx id %llx (namespace %u) peer %llu local %u state %u",
+        where,(unsigned long long)object,(unsigned long long)(field(object,0)>=MOD_MAIN_BASE?field(object,0)-MOD_MAIN_BASE:0),
+        (unsigned long long)id,(unsigned)(id>>48),(unsigned long long)field(object,0x28),(unsigned)local,(unsigned)state);
+}
+void xcx_native_guest_enemies_spawn_returned(Cpu *c) {
+    if(!share_controller)return;
+    *(volatile uint8_t *)(uintptr_t)(share_controller+0x10e8)=0;share_controller=0;
+    uint64_t actor=c?c->x[0]:0;
+    rt_log("native guest enemies: TEST AID the shared spawn returned actor %llx (object %llx)",
+        (unsigned long long)actor,(unsigned long long)field(actor,0x1c8));
+    if(pointer(field(actor,0x1c8)))object_report("the guest's network enemy made",field(actor,0x1c8));
+}
+void xcx_native_guest_enemies_read_probe(uint64_t object) {
+    static unsigned reports;
+    uint64_t id=field(object,0x20);
+    if(reports>=16 || (id>>48)!=2 || !share_test())return;
+    reports++;object_report("an object of the guest's read here",object);
+}
+
 static int enabled(void) {
     const char *v=cfg_get("XCX_NATIVE_GUEST_ENEMIES");
     return !v || strcmp(v,"off");
@@ -93,13 +126,33 @@ int xcx_native_guest_enemies_spawn(Cpu *c) {
         return 0;
     }
     placed++;
-    if(reports<24) {reports++;
-        rt_log("native guest enemies: placement %u ordinal %u data %u spawns here, %.0f m from the host",
-            (unsigned)c->x[1],(unsigned)c->x[2],(unsigned)c->x[3],d);}
-    return 1;
+    int share=share_test() && share_tests<SHARE_TESTS && !share_controller;
+    if(share) {
+        /* The spawn makes a network enemy only on the game that created the session: 0x384c60 tests the session
+           controller's byte +0x10e8 (set by the session's creation, main+0x45cb84) and returns no enemy when it
+           is 0, as on the guest. It is set for this one call and put back when the call returns
+           (xcx_native_guest_enemies_spawn_returned). */
+        /* the controller the spawn's own lookup returns (main+0x46014c: the root at main+0x1e0cc48, +0x78, +0xcf0) */
+        uint64_t controller=field(field(field(MAIN(0x1e0cc48),0),0x78),0xcf0);uint8_t was=1;
+        uint64_t ticked=atomic_load_explicit(&session_controller,memory_order_relaxed);
+        if(!pointer(controller) || controller!=ticked || !rd(controller+0x10e8,&was,1) || was) {
+            share=0;static unsigned refusals;
+            if(refusals++<8)rt_log("native guest enemies: TEST AID no share: controller %llx (the ticks' %llx) byte %u",
+                (unsigned long long)controller,(unsigned long long)ticked,(unsigned)was);
+        }
+        else {uint8_t one=1;share_controller=controller;share_tests++;*(volatile uint8_t *)(uintptr_t)(controller+0x10e8)=one;}
+    }
+    if(reports<24 || share) {reports++;
+        rt_log("native guest enemies: placement %u ordinal %u data %u spawns here, %.0f m from the host%s",
+            (unsigned)c->x[1],(unsigned)c->x[2],(unsigned)c->x[3],d,share?" (TEST AID: down the network-enemy path)":"");}
+    return share?2:1;
 }
 
 void xcx_native_guest_enemies_created(uint64_t actor) {
+    if(enabled() && share_test() && pointer(actor) && pointer(field(actor,0x1c8))) {
+        static unsigned made;
+        if(made<SHARE_TESTS*2){made++;object_report("the guest's network enemy made",field(actor,0x1c8));}
+    }
     if(!enabled() || !pointer(actor) || field(actor,0x1c8))return;   /* a shared copy has its object at +0x1c8 */
     uint8_t type=0;
     if(!rd(actor+0xb4,&type,1) || type!=5)return;                     /* 5: an enemy */
@@ -120,7 +173,8 @@ static int idle(uint64_t actor) {
         rd(actor+0x2c0,&count,4) && !count;
 }
 
-void xcx_native_guest_enemies_tick(Cpu *c,int joined) {
+void xcx_native_guest_enemies_tick(Cpu *c,uint64_t controller,int joined) {
+    atomic_store_explicit(&session_controller,joined?controller:0,memory_order_relaxed);
     if(!joined) {   /* the session is over: the rebuild after it places the world again (coop_native_session.c) */
         if(local_count && !atomic_flag_test_and_set_explicit(&busy,memory_order_acquire)) {
             local_count=0;memset(locals,0,sizeof locals);atomic_flag_clear_explicit(&busy,memory_order_release);

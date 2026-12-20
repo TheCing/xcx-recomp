@@ -396,6 +396,15 @@ Tested with two games on one computer, the host riding its Skell at FN Site 116:
 No crash or fault in either game. Not yet tried: a fight with one of the guest's own enemies, and a guest walking (not
 travelling) towards the host.
 
+Sharing them with the host, first step. The spawn (main+0x384c60) makes a network enemy only on the game that created
+the session: inside a session it tests the session controller's byte +0x10e8 (the controller main+0x46014c returns;
+the session's creation sets the byte at main+0x45cb84) and returns no enemy when it is 0, as on the guest. The test aid
+`XCX_TEST_GUEST_SHARE=1` (both games) sends the guest's first three far placements down that path with the byte set for
+the one call; a hook where the call returns (main+0x384bac, coop_native_enemy_spawn_observe.c
+xcx_native_enemy_spawn_returned) puts it back. In a pair run the guest's game made three network enemies with ids in
+its own namespace (2), owner peer 2, and sent them itself; the host's game read all three (its type-4 post-read). Both
+games kept running and refused no more carriers than without the aid. The host makes no actor for them yet.
+
 ### Request fast travel
 
 A player who picks Fast Travel on the map is asked first, in the game's own choice window: "Fast travel alone, or

@@ -1274,7 +1274,8 @@ int xcx_native_enemies_natural_spawn(Cpu *c){
     const char *mode=cfg_get("XCX_NATIVE_ENEMIES");
     if(mode && !strcmp(mode,"receive")){
         if(!atomic_load_explicit(&guest_joined,memory_order_relaxed))return 0;
-        if(xcx_native_guest_enemies_spawn(c))return 0;   /* far from the host: the guest's own (coop_native_guest_enemies.c) */
+        int own=xcx_native_guest_enemies_spawn(c);   /* far from the host: the guest's own (coop_native_guest_enemies.c) */
+        if(own)return own==2?1:0;
         natural_turned++;return 2;
     }
     if(!mode || strcmp(mode,"spawn"))return 0;
