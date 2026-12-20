@@ -25,8 +25,8 @@
    Each player's fast travel moves that player only: 0x128bc0 entered from
    0x562bd0 is logged, not sent. The world message still carries a travel
    (destination and sequence, host to guest), and the guest still issues the
-   same original warp when one arrives; since solo fast travel the host sends
-   none of its own. It stays for a travel the whole party agrees on.
+   same original warp when one arrives; the host sends only a party fast
+   travel, one its player chose or agreed to (coop_travel_request.c).
    Active with native_world_follow = 1 under relaxed or passthrough admission. */
 #ifndef XCX_COOP_NATIVE_FAST_TRAVEL_H
 #define XCX_COOP_NATIVE_FAST_TRAVEL_H
@@ -55,6 +55,10 @@ int xcx_native_fast_travel_follow_decide(XcxNativeFastTravelFollow *,uint16_t se
 /* Hook callbacks (recomp/coop_hooks.py SESSION_SERVICE_SITES). */
 int xcx_native_fast_travel_session_check(Cpu *c);   /* 0x45e710 entry */
 int xcx_native_fast_travel_warp_observe(Cpu *c);    /* 0x128bc0 entry; never skips */
+/* Host: the next original fast travel (0x128bc0 from 0x562bd0) is a party travel, sent for the guest to repeat;
+   cancel takes that back when the travel did not start (coop_travel_request.c). */
+void xcx_native_fast_travel_party_next(void);
+void xcx_native_fast_travel_party_cancel(void);
 
 /* V188 diagnostic, read-only (never skips): stages of the availability check
    0x562be0 and the conditions of 0xf0b44 it reached, logged with the result

@@ -44,7 +44,8 @@ enum { HEADER=64, WIRE_CAPACITY=HEADER+XCX_NATIVE_SESSION_PACKET_CAPACITY,
        RIDING=8, RIDING_PAYLOAD=1, ENVIRONMENT=9, ENVIRONMENT_PAYLOAD=4,
        PLACEMENT=10, PLACEMENT_PAYLOAD=XCX_NATIVE_PLACEMENT_BYTES,
        GIMMICK=11, GIMMICK_PAYLOAD=XCX_NATIVE_GIMMICK_BYTES,     /* V465: coop_native_field_gimmick.h */
-       AREA=12, AREA_PAYLOAD=XCX_NATIVE_AREA_BYTES };            /* the map each player is on (coop_map_markers.c) */
+       AREA=12, AREA_PAYLOAD=XCX_NATIVE_AREA_BYTES,             /* the map each player is on (coop_map_markers.c) */
+       TRIP=13, TRIP_PAYLOAD=XCX_NATIVE_TRIP_BYTES };           /* a party fast travel asked and answered (coop_travel_request.c) */
 typedef struct SocketApi {
     HMODULE module;
     int (WSAAPI *startup)(WORD,LPWSADATA);
@@ -77,6 +78,7 @@ struct XcxNativeSessionTransport {
     unsigned char placement_tx[XCX_NATIVE_PLACEMENT_BYTES], placement_rx[XCX_NATIVE_PLACEMENT_BYTES]; uint8_t placement_tx_set, placement_rx_set; /* V274 */
     unsigned char gimmick_tx[XCX_NATIVE_GIMMICK_BYTES], gimmick_rx[XCX_NATIVE_GIMMICK_BYTES]; uint8_t gimmick_tx_set, gimmick_rx_set; /* V465 */
     char area_tx[XCX_NATIVE_AREA_BYTES], area_rx[XCX_NATIVE_AREA_BYTES]; uint8_t area_tx_set, area_rx_set;
+    unsigned char trip_tx[XCX_NATIVE_TRIP_BYTES], trip_rx[XCX_NATIVE_TRIP_BYTES]; uint8_t trip_tx_set, trip_rx_set;
     const char *failure;
     char failure_text[96];
     XcxNativeSessionPacket queue[XCX_NATIVE_SESSION_QUEUE_CAPACITY];
@@ -222,13 +224,14 @@ static void note_event(XcxNativeSessionTransport *t,const unsigned char *p,int o
 static int consume_envelope(XcxNativeSessionTransport *t,const unsigned char *b,size_t size,uint64_t now,uint32_t ordered) {
     if(size<HEADER || memcmp(b,"XCNS",4) || u64(b+8)!=t->token){count(&t->stats.rejected);return 1;}
     unsigned kind=b[6],role=b[7];size_t payload=u16(b+56);
-    if(u16(b+4)!=1 || role!=3-t->role || kind<HELLO || kind>AREA || u16(b+58) ||
+    if(u16(b+4)!=1 || role!=3-t->role || kind<HELLO || kind>TRIP || u16(b+58) ||
        b[60] || b[61] || b[62] || b[63] || payload>XCX_NATIVE_SESSION_PACKET_CAPACITY ||
        size!=HEADER+payload || ((kind==DATA || kind==SERVICE) ? payload<4 : kind==WORLD ? payload!=WORLD_PAYLOAD :
         kind==RIDING ? payload!=RIDING_PAYLOAD || !(b[HEADER]&3) || (b[HEADER]&3)>2 :
         kind==ENVIRONMENT ? payload!=ENVIRONMENT_PAYLOAD || role!=1 || u16(b+HEADER)>=1440 :
         kind==PLACEMENT ? payload!=PLACEMENT_PAYLOAD || role!=2 :
-        kind==GIMMICK ? payload!=GIMMICK_PAYLOAD : kind==AREA ? payload!=AREA_PAYLOAD : payload!=0) ||
+        kind==GIMMICK ? payload!=GIMMICK_PAYLOAD : kind==AREA ? payload!=AREA_PAYLOAD :
+        kind==TRIP ? payload!=TRIP_PAYLOAD : payload!=0) ||
        /* V187: WORLD bytes 4-5 carry the host's latest fast-travel destination
           and 6-7 its sequence; a destination without a sequence is malformed. */
        (kind==WORLD && (role!=1 || ((b[HEADER+4] || b[HEADER+5]) && !b[HEADER+6] && !b[HEADER+7]))))return fail(t,"malformed paired envelope");
@@ -282,6 +285,7 @@ static int consume_envelope(XcxNativeSessionTransport *t,const unsigned char *b,
     if(kind==PLACEMENT){memcpy(t->placement_rx,b+HEADER,PLACEMENT_PAYLOAD);t->placement_rx_set=1;return 1;} /* repeated state */
     if(kind==GIMMICK){memcpy(t->gimmick_rx,b+HEADER,GIMMICK_PAYLOAD);t->gimmick_rx_set=1;return 1;} /* repeated state, both roles */
     if(kind==AREA){memcpy(t->area_rx,b+HEADER,AREA_PAYLOAD);t->area_rx_set=1;return 1;} /* repeated state, both roles */
+    if(kind==TRIP){memcpy(t->trip_rx,b+HEADER,TRIP_PAYLOAD);t->trip_rx_set=1;return 1;} /* repeated state, both roles */
     if(kind==RIDING){t->riding_rx=b[HEADER];return 1;} /* repeated state: 1 on foot, 2 riding */
     if(kind!=DATA && kind!=SERVICE)return 1;
     int shape=kind==SERVICE?1:native_shape(b+HEADER,payload);
@@ -376,6 +380,7 @@ int xcx_native_session_transport_poll(XcxNativeSessionTransport *t) {
         if(t->role==2 && t->stats.ready && t->placement_tx_set && !emit(t,PLACEMENT,t->placement_tx,PLACEMENT_PAYLOAD,now))return 0;
         if(t->stats.ready && t->gimmick_tx_set && !emit(t,GIMMICK,t->gimmick_tx,GIMMICK_PAYLOAD,now))return 0;
         if(t->stats.ready && t->area_tx_set && !emit(t,AREA,t->area_tx,AREA_PAYLOAD,now))return 0;
+        if(t->stats.ready && t->trip_tx_set && !emit(t,TRIP,t->trip_tx,TRIP_PAYLOAD,now))return 0;
         t->last_send_ms=now;
     }
     if(t->net && !xcx_native_net_tick(t->net,now))return t->stats.failed?0:fail(t,"online link send failed");
@@ -505,6 +510,16 @@ int xcx_native_session_transport_remote_area(const XcxNativeSessionTransport *t,
     if(map)memcpy(map,t->area_rx,XCX_NATIVE_AREA_BYTES);
     return 1;
 }
+int xcx_native_session_transport_set_trip(XcxNativeSessionTransport *t,const unsigned char *bytes) {
+    if(!owns(t))return 0;
+    if(!bytes){t->trip_tx_set=0;return 1;}
+    memcpy(t->trip_tx,bytes,TRIP_PAYLOAD);t->trip_tx_set=1;return 1;
+}
+int xcx_native_session_transport_remote_trip(const XcxNativeSessionTransport *t,unsigned char *bytes) {
+    if(!owns(t) || !t->trip_rx_set)return 0;
+    if(bytes)memcpy(bytes,t->trip_rx,TRIP_PAYLOAD);
+    return 1;
+}
 int xcx_native_session_transport_set_placement(XcxNativeSessionTransport *t,const unsigned char *bytes) {
     if(!owns(t) || t->role!=2 || !bytes)return 0;
     memcpy(t->placement_tx,bytes,PLACEMENT_PAYLOAD);t->placement_tx_set=1;return 1;
@@ -605,6 +620,8 @@ int xcx_native_session_transport_set_environment(XcxNativeSessionTransport *t,ui
 int xcx_native_session_transport_remote_environment(const XcxNativeSessionTransport *t,uint16_t *m,uint16_t *w){(void)t;(void)m;(void)w;return 0;}
 int xcx_native_session_transport_set_area(XcxNativeSessionTransport *t,const char *m){(void)t;(void)m;return 0;}
 int xcx_native_session_transport_remote_area(const XcxNativeSessionTransport *t,char *m){(void)t;(void)m;return 0;}
+int xcx_native_session_transport_set_trip(XcxNativeSessionTransport *t,const unsigned char *b){(void)t;(void)b;return 0;}
+int xcx_native_session_transport_remote_trip(const XcxNativeSessionTransport *t,unsigned char *b){(void)t;(void)b;return 0;}
 int xcx_native_session_transport_set_placement(XcxNativeSessionTransport *t,const unsigned char *b){(void)t;(void)b;return 0;}
 int xcx_native_session_transport_remote_placement(const XcxNativeSessionTransport *t,unsigned char *b){(void)t;(void)b;return 0;}
 int xcx_native_session_transport_set_gimmick(XcxNativeSessionTransport *t,const unsigned char *b){(void)t;(void)b;return 0;}

@@ -3,6 +3,7 @@
 #include "coop_native_follower_models.h"
 #include "coop_native_admission.h"
 #include "coop_native_fast_travel.h"
+#include "coop_travel_request_ui.h"
 #include "coop_native_rewards.h"
 #include "coop_native_players.h"
 #include "cfg.h"
@@ -162,8 +163,12 @@ int xcx_native_fast_travel_session_check(Cpu *c) {
     c->x[0]=0;
     return 1;
 }
-/* Host fast travels started by the game: sequence in the high half, destination low. */
+/* Host party fast travels: sequence in the high half, destination low. Set by warp_observe for the one original
+   warp that follows xcx_native_fast_travel_party_next. */
 static _Atomic uint32_t host_travel;
+static _Atomic int party_next;
+void xcx_native_fast_travel_party_next(void){atomic_store_explicit(&party_next,1,memory_order_release);}
+void xcx_native_fast_travel_party_cancel(void){atomic_store_explicit(&party_next,0,memory_order_release);}
 /* V188 diagnostic: what the game's fast-travel availability check decided and
    how far it got, on either game. 0x562be0's frame saves its caller's return
    address at sp+0x18 (0x562bbc: the warp 0x562ba8; 0x562d20: 0x562d0c, the map
@@ -238,10 +243,18 @@ int xcx_native_fast_travel_warp_observe(Cpu *c) {
         if(warps<32){warps++;rt_log("native fast travel probe: host original warp 0x128bc0 destination %u from %llx",
             (unsigned)c->x[0],(unsigned long long)(c->x[30]-MOD_MAIN_BASE));}
     }
-    /* Solo fast travel: a player's own fast travel moves that player only. The host no longer sends it as a travel
-       for the guest to repeat (host_travel stays 0); the message and the guest's side of it remain for a travel
-       the whole party agrees on. */
+    /* Solo fast travel: a player's own fast travel moves that player only. A party fast travel (the host chose it or
+       agreed to the guest's request, coop_travel_request.c) is the one warp after party_next: the host publishes it
+       for the guest to repeat (xcx_native_fast_travel_tick). */
     if(!c || c->x[30]!=MAIN(0x562bd0) || !local_role() || !enabled())return 0;
+    if(local_role()==1 && atomic_exchange_explicit(&party_next,0,memory_order_acq_rel)) {
+        uint32_t old=atomic_load_explicit(&host_travel,memory_order_acquire);
+        uint16_t sequence=(uint16_t)((old>>16)+1);if(!sequence)sequence=1;
+        atomic_store_explicit(&host_travel,(uint32_t)sequence<<16|(uint16_t)c->x[0],memory_order_release);
+        rt_log("native fast travel: host party fast travel to destination %u (original warp 0x128bc0, travel %u); the guest follows",
+            (unsigned)c->x[0],sequence);
+        return 0;
+    }
     rt_log("native fast travel: %s fast travel to destination %u (original warp 0x128bc0); the other player stays where they are",
         local_role()==1?"host":"guest",(unsigned)c->x[0]);
     return 0;
@@ -430,6 +443,13 @@ void xcx_native_fast_travel_tick(Cpu *c,XcxNativeSessionTransport *t,unsigned ro
     /* follow once this game's player is settled, in the overworld or an interior */
     if(!xcx_native_fast_travel_follow_ready(area_class) && sequence!=follow.handled && follow.start_ms)return;
     if(!xcx_native_fast_travel_follow_decide(&follow,sequence,plat_now_ms()))return;
+    /* A guest still on the map that asked for this travel (request fast travel, coop_travel_request.c) travels through
+       the map's own held action, which closes the map; a warp made under the open map waits until the player closes it. */
+    if(xcx_coop_travel_ui_travel_held(c,id)) {
+        rt_log("native fast travel: guest follows host fast travel %u to destination %u through its own map, request %u",
+            sequence,id,follow.requests);
+        return;
+    }
     rt_log("native fast travel: guest follows host fast travel %u to destination %u (original warp 0x128bc0), request %u",
         sequence,id,follow.requests);
     Cpu saved=*c;

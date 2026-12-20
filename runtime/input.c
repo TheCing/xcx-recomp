@@ -772,9 +772,23 @@ static int blocked(volatile int32_t *flag, uint64_t buttons) {
     return k && !(k == 2 && !buttons && plat_cas32(flag, 0, 2) == 2);
 }
 
+// A window of the game that takes the pad for itself (coop_travel_request_ui.c, the co-op choice window): the game reads no
+// input until `until_ns` (plat_now_ns), and after that none until every button and stick direction is released, as after a
+// text entry. The owner renews it every frame while its window is up, so a window whose owner stops running gives the pad
+// back by itself. until_ns 0 ends it now (the wait for the release still follows). g_lease: 0 off, 1 held, 2 waiting for
+// the release.
+static volatile int32_t g_lease;
+static volatile int64_t g_lease_until;
+void input_lease(uint64_t until_ns) {
+    __atomic_store_n(&g_lease_until, (int64_t)until_ns, __ATOMIC_SEQ_CST);
+    if (until_ns) plat_xchg32(&g_lease, 1);
+    else (void)plat_cas32(&g_lease, 2, 1);
+}
+
 void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
     poll_merged(buttons, lx, ly, rx, ry);
-    int text = blocked(&g_block, *buttons), menu = blocked(&g_menu, *buttons);
+    if (g_lease == 1 && (int64_t)plat_now_ns() >= __atomic_load_n(&g_lease_until, __ATOMIC_SEQ_CST)) (void)plat_cas32(&g_lease, 2, 1);
+    int text = blocked(&g_block, *buttons), menu = blocked(&g_menu, *buttons) | blocked(&g_lease, *buttons);
     if (!text && !menu) return;
     *buttons = 0; *lx = *ly = *rx = *ry = 0;
 }

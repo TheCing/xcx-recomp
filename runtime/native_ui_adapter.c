@@ -478,6 +478,24 @@ static void toast_tick(Cpu *c) {
     toast_until = kern_now_ns() + TOAST_HOLD_NS;
     rt_log("native ui: toast shown");
 }
+// The same toast for a caller outside the squad screen (runtime/coop_travel_request_ui.c, the co-op travel notices in the field): the
+// text goes into the toast row and the game's toast request is made at once. 1 shown; 0 when an earlier toast still holds the row (ask
+// again later); -1 when it cannot be shown (not this build, an invalid text, no toast row in memory, no message manager). The caller is
+// the game thread, as the squad screen hooks are, and calls rt_native_ui_toast_service() every frame so the row is put back.
+int rt_native_ui_toast_show(Cpu *c, const char *text) {
+    if (!rt_native_ui_capable() || !message_text_toast_valid(text)) return -1;
+    if (toast_until && !toast_expire()) return 0;
+    ensure_rows();
+    unsigned k = MESSAGE_TOAST_ROW;
+    uint64_t manager = message_manager();
+    if (!row_copies[k] || !manager) { rt_log("native ui: toast not shown: %s", manager ? "the toast row was not found" : "no message manager"); return -1; }
+    for (unsigned i = 0; i < row_copies[k]; i++) message_text_write((uint8_t *)(uintptr_t)row_at[k][i], message_text_row(k)->length, text);
+    snprintf(row_text[k], sizeof row_text[k], "%s", text);
+    call(c, 0x928f20, 2, manager, TOAST_ID, 0);
+    toast_until = kern_now_ns() + TOAST_HOLD_NS;
+    return 1;
+}
+void rt_native_ui_toast_service(void) { toast_expire(); }
 // The game's own busy window, the one it shows while it waits for the network's answer to its online request (f_700040f1dc on,
 // f_700040f1ec off). Both are thin accessors: each loads the dialog holder (the guest word at 0x7001dc1410, the one the confirmation
 // window's answer is read from) and tail-calls one of its methods, so the argument is not used; the holder is passed anyway. It is on

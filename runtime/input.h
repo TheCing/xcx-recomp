@@ -10,6 +10,9 @@ void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_
 // reports nothing; input_block(0) when it closes: nothing until all buttons and stick directions are released.
 void input_poll_ui(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry);
 void input_block(int on);
+// A window of the game that reads the pad itself through input_poll_ui (coop_travel_request_ui.c): input_poll reports nothing until
+// until_ns (plat_now_ns), then nothing until all buttons and stick directions are released. Renewed every frame by its owner; 0 ends it.
+void input_lease(uint64_t until_ns);
 // The in-game menu (ui/menu.h): input_menu(1) when it opens (input_poll reports nothing, the cursor is released), (0) when
 // it closes (nothing until every button and stick direction is released). Independent of input_block.
 void input_menu(int open);

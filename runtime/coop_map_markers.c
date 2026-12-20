@@ -242,9 +242,15 @@ static int same_map(void) {
     return same;
 }
 
+/* When the map view last ran its per-frame update, so another file can tell that the map screen is open now
+   (coop_travel_request_ui.c holds the map's Fast Travel action only while it is). 0 before the first. */
+static atomic_uint_fast64_t map_seen_ms;
+uint64_t xcx_coop_map_markers_map_seen_ms(void) { return atomic_load_explicit(&map_seen_ms, memory_order_relaxed); }
+
 int xcx_coop_map_markers_map(Cpu *c) {
     static int checked, usable;
     uint64_t view = c->x[0];
+    atomic_store_explicit(&map_seen_ms, plat_now_ms(), memory_order_relaxed);
     if (!checked) {
         checked = usable = 1;
         for (unsigned i = 0; i < sizeof MAP_CALLS / sizeof *MAP_CALLS; i++)

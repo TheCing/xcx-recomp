@@ -329,6 +329,17 @@ SESSION_SERVICE_SITES[BASE + 0x7a56d0] = ('xcx_coop_map_markers_map_teardown', '
 BOOKKEEPING_SITES |= {BASE + 0x7a6e10, BASE + 0x7a56d0}
 CONTRACTS += ((BASE + 0x7ac138, BASE + 0x7ac138, BASE + 0x7ac378), (BASE + 0x7a6e10, BASE + 0x7a6e10, BASE + 0x7a7680),
               (BASE + 0x7a56d0, BASE + 0x7a56d0, BASE + 0x7a5bb0))
+# Online co-op, "Request fast travel": the entry of the map screen's Fast Travel action (x0 = the action object,
+# w1 = the destination), where the travel is held behind the game's own choice window: alone, with the party or not
+# at all (runtime/coop_travel_request_ui.c, xcx_coop_travel_ui_map_confirm). In every build.
+SESSION_SERVICE_SITES[BASE + 0x7bb5a4] = ('xcx_coop_travel_ui_map_confirm', 'coop_travel_request_ui.h')
+CONTRACTS += ((BASE + 0x7bb5a4, BASE + 0x7bb5a4, BASE + 0x7bb674),)
+# The same feature: the entries of the menus' two pad readers the choice window's input (main+0x8cd234) calls, new
+# presses and repeating presses. While that window is ours the game itself gets no input, and these two calls of the
+# window are answered from the pad (runtime/coop_travel_request_ui.c, xcx_coop_travel_ui_pad_reader). In every build.
+SESSION_SERVICE_SITES[BASE + 0x40b93c] = ('xcx_coop_travel_ui_pad_reader', 'coop_travel_request_ui.h')
+SESSION_SERVICE_SITES[BASE + 0x40ba84] = ('xcx_coop_travel_ui_pad_reader', 'coop_travel_request_ui.h')
+CONTRACTS += ((BASE + 0x40b93c, BASE + 0x40b93c, BASE + 0x40b9e0), (BASE + 0x40ba84, BASE + 0x40ba84, BASE + 0x40bb30))
 # V411 read-only, trace builds only: the animation play routine, for party members' network copies.
 if not OPENING_TRACE:
     SESSION_SERVICE_SITES[BASE + 0x331e0] = ('xcx_native_anim_play_observe', 'coop_native_enemy_spawn_observe.h')
@@ -471,3 +482,7 @@ WORDS.update({0x248b30: 0xb9a16408})
 WORDS.update({0x883220: 0xd10243ff})
 # The map view's player marker update, marker clearing and dtor (runtime/coop_map_markers.c).
 WORDS.update({0x7ac138: 0xd10203ff, 0x7a6e10: 0xa9bc7bfd, 0x7a56d0: 0xa9bd7bfd})
+# The map screen's Fast Travel action and its call of the travel (runtime/coop_travel_request_ui.c).
+WORDS.update({0x7bb5a4: 0xd10103ff, 0x7bb5c8: 0x97f69d78})
+# The menus' two pad readers and the choice window's calls of them (runtime/coop_travel_request_ui.c).
+WORDS.update({0x40b93c: 0xa9bd7bfd, 0x40ba84: 0xa9bd7bfd, 0x8cd248: 0x97ecfa0f, 0x8cd254: 0x97ecf9ba})

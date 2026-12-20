@@ -6,6 +6,8 @@
 #include "coop_native_environment.h"
 #include "coop_native_quest_placement.h"
 #include "coop_map_markers.h"
+#include "coop_travel_request.h"
+#include "coop_travel_request_ui.h"
 #include "coop_native_session_transport.h"
 #include "coop_native_players.h"
 #include "coop_native_player_flow.h"
@@ -168,6 +170,8 @@ void xcx_native_world_follow_tick(Cpu *c,XcxNativeSessionTransport *t,unsigned r
     xcx_native_quest_placement_tick(c,t,role,area_class);
     xcx_native_field_gimmick_tick(t,role);   /* V465: one lift for both players (coop_native_field_gimmick.h) */
     xcx_native_test_travel_tick(c,role);     /* V465: test-only coordinate travel (coop_native_fast_travel.c) */
+    xcx_coop_travel_ui_tick(c,role);         /* the fast travel choice window and toast (coop_travel_request_ui.h) */
+    xcx_travel_request_tick(c,t,role);       /* request fast travel: ask, answer, party travel (coop_travel_request.h) */
     xcx_native_own_party_tick(role,1);   /* V463: the guest's own party list (coop_native_own_party.h) */
     if(role==1) {
         /* V263: only a world reset that ends the host's own game over is

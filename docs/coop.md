@@ -44,7 +44,8 @@ for that path; it stays uncommitted until that is decided.
 - **Rewards.** Each game rewards the death of its own copy of an enemy, using the game's own test of whether the
   player took part. The experience and class-point routines quit inside an online session; the hook on the "in a
   session?" check, main+0x45e710, answers "no" for those callers only.
-- **The world.** Each player fast travels alone (main+0x128bc0, see "Solo fast travel"); a game over on the host
+- **The world.** Each player fast travels alone (main+0x128bc0, see "Solo fast travel") or asks the party along (see
+  "Request fast travel"); a game over on the host
   takes the guest with it. Time and weather come from the host. Each player keeps its own save, story and cutscenes; there
   is no cutscene sync.
 
@@ -109,7 +110,7 @@ The mod is the 0.1.22 tree plus additions. Master is 401 commits past v0.1.22.
    - **Solo fast travel.** The host led every fast travel and the guest repeated it. Done: each player travels
      alone (see "Solo fast travel" below).
    - **Requesting a fast travel**, as in Elden Ring's Seamless Co-op: a player asks, the host agrees, and the party
-     travels. Builds on solo fast travel.
+     travels. Done (see "Request fast travel" below).
    - **Enemy render range.** Enemies seem to appear late; first find out whether that is the game's own distance
      (solo play too) or co-op's.
    - **Enemies for each player.** Each human player gets their own enemy pool, so up to four players can split up
@@ -342,9 +343,8 @@ for the same reason Return to Skell was: the game's "not now" list main+0xf0b44 
 session is up. `runtime/coop_native_fast_travel.c` (xcx_native_fast_travel_bypass) now answers that one term "no
 session" on both games for the fast-travel check (main+0x562be0, return address main+0x562cb8), the per-frame
 fast-travel state (main+0x4162a8, return address main+0x4162dc) and Return to Skell (return address main+0xf16c0).
-The host no longer sends its own fast travel for the guest to repeat (xcx_native_fast_travel_warp_observe only logs
-it). The travel in the world message, and the guest's side that repeats one, stay for a travel the whole party
-agrees on ("Requesting a fast travel" above).
+The host sends a fast travel for the guest to repeat only when it is a party travel ("Request fast travel" below);
+any other xcx_native_fast_travel_warp_observe only logs.
 
 Tested with two games on one computer: the guest fast travelled from FN Site 116 to FN Site 102 from its map while
 the host stayed at FN Site 116 without a load; then the host travelled to FN Site 102, the guest's game did not
@@ -352,6 +352,52 @@ rebuild its world, and the host's Skell and enemies appeared next to the guest. 
 guest stood alone at FN Site 102 its minimap showed no enemies: the host owns every enemy and shares those near
 itself ("Enemies for each player" above). Not yet tried: a travel into an interior (see "Interiors" below), and a
 travel during a battle the other player is in.
+
+### Request fast travel
+
+A player who picks Fast Travel on the map is asked first, in the game's own choice window: "Fast travel alone, or
+ask the party to come along?" with Travel alone, Ask the party and Cancel (B cancels too).
+
+- **Travel alone** is the solo fast travel above.
+- **Ask the party** on the host travels at once, and the guest repeats the travel.
+- **Ask the party** on the guest sends a request and shows the toast "Fast travel request sent to the host." The
+  host's game shows the game's own Yes/No window, "Your partner asks to fast travel the party. Travel together?"
+  Yes makes the host's fast travel to that FN site, and the guest repeats it; a guest still on its map travels
+  through the map's own Fast Travel, so its map closes as usual. No, B, or no answer within 20 seconds: no one
+  travels, and the guest gets "The host declined the fast travel." A guest that hears nothing in 25 seconds
+  withdraws the request ("No answer from the host.").
+- While a window is up the game under it gets no input (`runtime/input.c` input_lease), so the stick moves only the
+  window's cursor, not the map or the player's character.
+
+The pieces:
+
+- `runtime/coop_travel_request_ui.c` is the game's UI. The choice window is the game's own (main+0x929fdc opens it,
+  main+0x92a0d4 reads the answer, main+0x92a0a4 closes it) with our text in plain strings. The toast is the game's
+  red field toast (main+0x928f20 with message 0x241), whose row in the message table holds our text for a few
+  seconds (`runtime/native_ui_adapter.c` rt_native_ui_toast_show). The map's Fast Travel action, main+0x7bb5a4, is
+  hooked: when the travel is available it is held behind the choice window, and the window's answer runs it, drops
+  it or reports it as a party travel. The window's two pad reads, main+0x40b93c and main+0x40ba84 at their call sites in
+  main+0x8cd234, are answered from the pad. Without a running session the hook passes through, so offline play is
+  unchanged.
+- `runtime/coop_travel_request.c` is the request and its answer. Each game repeats its latest trip state with every
+  heartbeat in a new session message, TRIP (kind 13, 8 bytes: kind, answer, request number, destination). **An older
+  build ends the link on this message**, so both players need this build.
+- `runtime/coop_native_fast_travel.c`: xcx_native_fast_travel_party_next marks the host's next original fast travel
+  as a party travel, which the world message carries to the guest as before solo fast travel.
+
+Tested with two games on one computer: the host chose Ask the party at FN Site 116 and both games arrived at FN
+Site 102. The guest asked for FN Site 102 and FN Site 103; with Yes both games travelled together and the guest's
+map closed by itself; with No and with no answer nobody moved and the guest got the notice. Travel alone still
+travels one player.
+
+Gaps:
+
+- The host's question names neither the guest nor the place.
+- A guest that joins from far away (the join's coordinate travel, `runtime/coop_native_fast_travel.c`
+  xcx_native_fast_travel_join) can find its fast travel refused until its next travel: the world's state word,
+  *(main+0x1df5960)+0x10, keeps bit 0x4 after that travel, and main+0xf0b44 refuses while it is set. A party travel
+  started by the host clears it. Seen once in five joins.
+- Not tried: a request during a battle, with another menu open on the host, or into an interior.
 
 ### Between two homes
 
