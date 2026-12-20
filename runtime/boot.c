@@ -472,6 +472,7 @@ void rt_frame_presented(const tex_t *t, uint64_t n) {
     rt_grass_update();
     rt_objlod_update();
     rt_crowd_update();
+    rt_enemy_pop_update();
     rt_day_length_update();
     rt_dawn_dusk_update();
     rt_battle_results_update();
@@ -555,6 +556,7 @@ void rt_boot(void) {
     res_init();
     rt_grass_init();
     rt_crowd_init();
+    rt_enemy_pop_update();
     if (TEST_HOOKS_ON()) {   // after rt_patches_init: the weather set
         test_weather_init();
         test_time_init();

@@ -69,6 +69,7 @@ typedef enum {
     UI_MENU_OBJECT_LOD_NOW,    // "now +%.0f m": the range Auto has in effect
     UI_MENU_CROWD, UI_MENU_CROWD_DESC, UI_MENU_CROWD_ORIGINAL,
     UI_MENU_CROWD_STEP,        // "%sx": one step of the crowd distance, %s the multiplier
+    UI_MENU_ENEMIES_MOVING, UI_MENU_ENEMIES_MOVING_DESC,
     UI_MENU_SHARPNESS, UI_MENU_SHARPNESS_DESC, UI_MENU_SHARPNESS_BILINEAR,
     UI_MENU_BRIGHTNESS, UI_MENU_BRIGHTNESS_DESC,
     UI_MENU_HDR_GROUP,        // group heading over the HDR rows

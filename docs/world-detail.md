@@ -14,8 +14,9 @@ their rows greyed out.
 | Object detail range | `object_lod_range` | 0 to 1000 meters added; the menu steps are +10, +20, +30, +50, +75, +100, +150, +200, +300, +500, +750 and +1000 m | 0 (*Original*), the game's |
 | Adjust range to frame rate | `object_lod_mode` | `auto`, `fixed` | `auto` |
 | Crowd distance | `crowd_distance` | 1, 1.5, 2, 3, 4 (times the game's distances) | 1 (*Original*), the game's |
+| Enemies appear while moving | `enemies_while_moving` | `0` (*Off*, the game's), `1` (*On*) | `0` |
 
-At the defaults the game runs its own code: the `grass` and `crowd` patch sets are off, Grass bending leaves the
+At the defaults the game runs its own code: the `grass`, `crowd` and `enemypop` patch sets are off, Grass bending leaves the
 game's shaders alone, Object detail range writes nothing, and the empty-area hooks below only check the grass scale or
 their own state. Only `grasspool`, the larger grass heap below, is always on.
 
@@ -205,3 +206,28 @@ submit**, a row that shows under it once it is on (`mirror_cow = 1`, also after 
 
 The setting stops at 4x: at 6x and 8x the game crashed after a minute or so in the job that steps the characters'
 physics bodies, where past some number of bodies the extra walkers don't get all their parts.
+
+## Enemies appear while moving
+
+Whether enemies that come in range appear while you keep running, driving or flying. In the game they don't: while any
+enemy behind you is still leaving, it lets no new ones in, so on a long run the enemies ahead appear only once you stop,
+several at once and some of them right beside you. With **On** they appear as you go, at the game's own distances
+(most at 240 to 400 m from you in Primordia). It works the same in solo play and in co-op.
+
+How it works (`runtime/enemy_pop.c`, patch set `enemypop`):
+
+- The game's enemy spawner manager keeps a list of active spawners, whose enemies can appear, and a list of the ones
+  whose enemies are leaving because you went out of their range. A few times a second its list update rebuilds the
+  active list from the spawners now in range. But while anything is leaving, it skips the rebuild (main + 0x37d144),
+  and when the rebuild itself sends a spawner off it keeps only the spawners that were active already and drops the
+  ones that just came in range (main + 0x37d314). Moving, you leave spawners behind all the time, so the new ones join
+  only when you stop and the last enemies behind you have left.
+- Set `enemypop` takes the path the game takes when nothing is leaving: it rebuilds the list and installs all of it.
+  The leaving enemies still leave as before.
+- How many enemies exist at once stays the game's: they appear only while its count of field enemies is under its cap
+  of 64. In a test run through Primordia the count stayed at 20 to 48, with or without the setting.
+
+Measured on the road out of FN Site 116 in Primordia, about 360 m on foot: with Off, no enemy appeared during the last
+10 seconds of the run and 14 appeared in the second after the stop, the nearest 34 m away; with On, the same enemies
+appeared one or two at a time along the way, from 70 m to a few hundred meters out, and only one came after the stop
+(as with Off, a few seconds later).

@@ -345,6 +345,8 @@ uint64_t perf_last_frame(uint64_t *interval_ns, uint64_t *pace_ns);   // perf.c:
 void rt_crowd_init(void);                                  // after rt_patches_init: XCX_CROWD_DISTANCE (crowd.c)
 void rt_crowd_update(void);                                // at every present: applies a changed crowd distance
 int rt_crowd_available(void);                              // the crowd patch set exists (the 2.0.0 update)
+void rt_enemy_pop_update(void);                            // at boot and every present: XCX_ENEMIES_WHILE_MOVING (enemy_pop.c)
+int rt_enemy_pop_available(void);                          // the enemypop patch set exists (the 2.0.0 update)
 // The Effects rows can apply on this game build (the 2.0.0 update; vk_exec_draw.c): the menu grays them otherwise, and
 // the depth of field stays off whatever xcx.ini or the environment says (vk_bokeh.c read_setting).
 int rt_effects_available(void);

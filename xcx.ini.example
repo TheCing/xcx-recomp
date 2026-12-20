@@ -109,6 +109,10 @@
 # 1.5, 2, 3 or 4. Turn on replay_async = 1 before raising it: without it the extra people slow busy places a lot (in
 # the Commercial District at 4x, about 66 instead of 90 fps). Changes take effect at once.
 # crowd_distance = 1
+# 1: enemies that come in range appear while you keep running or flying. 0: the game's, which holds new enemies back
+# while any enemy behind you is still leaving, so the ones ahead appear when you stop, all at once. Changes take
+# effect at once.
+# enemies_while_moving = 0
 # Ambient occlusion, the soft shading where surfaces meet: original (the game's, with soft halos), light (sharper, in
 # creases only), medium (broad shade under foliage), strong (deeper, at full size) or ray (sharp contact shade,
 # lighter than medium at slightly higher GPU cost). Hidden surfaces cannot cast rays. Changes take effect at once.

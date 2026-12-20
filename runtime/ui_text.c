@@ -362,6 +362,11 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                            "people slow busy places a lot (in the Commercial District at 4x, about 66 instead of "
                            "90 fps). Applies at once.",
     [UI_MENU_CROWD_ORIGINAL] = "Original", [UI_MENU_CROWD_STEP] = "%sx",
+    [UI_MENU_ENEMIES_MOVING] = "Enemies appear while moving",
+    [UI_MENU_ENEMIES_MOVING_DESC] = "The game holds new enemies back while any enemy behind you is still leaving, so "
+                                    "while you keep running or flying the enemies ahead appear only when you stop, "
+                                    "all at once. On lets them appear as you go, at the game's own distances. Off "
+                                    "is the game's. Applies at once.",
     [UI_MENU_SHARPNESS] = "Sharpness",
     [UI_MENU_SHARPNESS_DESC] = "Strength of the sharpening (AMD RCAS) after AMD FSR 1 and Bilinear + sharpen; 0 turns "
                                "it off.",
@@ -1089,6 +1094,11 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                            "значения умножают это. Сначала включите «Подготовка кадра для GPU в отдельном потоке» "
                            "(«Дополнительно»): без неё людные места тормозят. Действует сразу.",
     [UI_MENU_CROWD_ORIGINAL] = "Как в игре", [UI_MENU_CROWD_STEP] = "%sx",
+    [UI_MENU_ENEMIES_MOVING] = "Враги появляются на ходу",
+    [UI_MENU_ENEMIES_MOVING_DESC] = "Игра не выпускает новых врагов, пока враги позади вас ещё исчезают, поэтому, "
+                                    "пока вы бежите или летите, враги впереди появляются только после остановки, все "
+                                    "сразу. «Вкл.» — они появляются по пути, на обычных для игры расстояниях. «Выкл.» "
+                                    "— как в игре. Действует сразу.",
     [UI_MENU_SHARPNESS] = "Резкость",
     [UI_MENU_SHARPNESS_DESC] = "Насколько AMD FSR 1 и «Билинейное + резкость» повышают резкость после масштабирования "
                                "(AMD RCAS); 0 выключает её.",
@@ -1624,6 +1634,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_CROWD_DESC] = "NLA 街上行人从多远开始出现并淡出。“原始”沿用游戏原有距离（约 25 米）；数值越高范围越大。提高前请先在“高级”页开启 GPU 帧准备独立线程：否则多出的人群会严重拖慢人口密集区域（商业区设为 4 倍时，帧率约 66 而非 90 FPS）。立即生效。",
     [UI_MENU_CROWD_ORIGINAL] = "原始",
     [UI_MENU_CROWD_STEP] = "%s 倍",
+    [UI_MENU_ENEMIES_MOVING] = "移动中显示敌人",
+    [UI_MENU_ENEMIES_MOVING_DESC] = "身后的敌人尚在消失时，游戏不会放出新的敌人，所以奔跑或飞行时，前方的敌人要等你停下才会一齐出现。开启后，敌人会在你前进途中按游戏原有距离出现。关闭即游戏原样。立即生效。",
     [UI_MENU_SHARPNESS] = "锐化",
     [UI_MENU_BRIGHTNESS] = "亮度",
     [UI_MENU_BRIGHTNESS_DESC] = "若日光、水面或白色装甲亮成一片白，请调低。100% 为游戏原有亮度。",

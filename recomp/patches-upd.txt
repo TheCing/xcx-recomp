@@ -767,3 +767,19 @@ site squad_local main 17d8b0 36000388 36000468   # tbz w8, #0, 17d920 (give up) 
 site squad_local main 17db70 36000188 1400000c   # enemy: tbz w8, #0, 17dba0 -> b 17dba0 (always count)
 site squad_local main 17de2c b4001e76 52800038   # item: cbz x22, 17e1f8 -> mov w24, #1 (session counts as valid)
 site squad_local main 17c5f0 370007e8 d503201f   # counter: tbnz w8, #0, 17c6ec -> nop
+
+# Enemies while moving (runtime/enemy_pop.c, XCX_ENEMIES_WHILE_MOVING). The field's enemy spawner manager (+0x88 of the
+# object at [main+0x1d55668], built by main+0x37c3bc) keeps two lists of spawners: the active ones at +0xb8, whose
+# enemies can appear, and at +0x978 the ones whose enemies are leaving because the player went out of range (their
+# count at +0xdd0). Its list update main+0x37d020 rebuilds the active list from the spawners now in range, but holds
+# new ones back while anything is leaving: it returns before the rebuild while the count is above 0 (main+0x37d144,
+# b.gt to the return), and when the rebuild itself sends a spawner off (main+0x37e880) it keeps only the spawners that
+# were active already and drops those that just came in range (main+0x37d314, cbz on the count; the filter at
+# main+0x37d318). A player who keeps moving leaves spawners behind all the time, so new ones join only after the
+# player stops and the last enemies have left: the enemies ahead then appear all at once. Set enemypop takes the path
+# the game takes when nothing is leaving: main+0x37d144 goes on to the rebuild (b main+0x37d168) and main+0x37d314
+# installs the whole new list (b main+0x37d4f4). How many enemies exist at once stays the game's to decide: they
+# appear only while its count of field enemies is under its cap of 64. Neither original nor branch writes flags.
+set enemypop XCX_ENEMY_POP_PATCH 0
+site enemypop main 37d144 5400012d 14000009
+site enemypop main 37d314 34000f08 14000078
