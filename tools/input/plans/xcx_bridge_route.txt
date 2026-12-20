@@ -1,0 +1,42 @@
+# The bridge recorder's route (docs/xcx-unreal-bridge.md, "The recording"): standing still, running, turning the
+# camera, a warp within the zone (a teleport, no load), a far warp (the game's map jump: a load of the same map) and a
+# fast travel. The world probe logs the camera every present beside the recording, for tools/xcx_bridge_read.py --probe.
+#   python tools/run_game.py <build> --plan tools/input/plans/xcx_bridge_route.txt --fast-title \
+#       --env XCX_BRIDGE_RECORD=<absolute folder> --env XCX_CAM_LOG=1 --env XCX_AUDIO=none --env XCX_VOLUME=0 \
+#       --expect "xcx bridge: recording" --expect "xcx bridge: scene 3 begins"
+title Bridge recorder route
+nomenu
+world 20
+pos start
+cam start
+step still Standing still
+wait 90
+step run Running forward
+pad 0 -32000 0 0
+wait 150
+pad 0 0 0 0
+wait 45
+step turn Turning the camera
+pad 0 0 28000 0
+wait 120
+pad 0 0 0 0
+wait 45
+step run-turn Running while the camera turns
+pad 0 -32000 -20000 0
+wait 120
+pad 0 0 0 0
+wait 45
+step warp A warp within the zone
+pos before-warp
+warp +60,0,0
+pos after-warp
+wait 60
+step far A far warp: the game's map jump reloads the map
+warp +600,30,0
+pos after-far
+wait 90
+step travel Fast travel
+jump 1000
+wait 900
+pos after-travel
+wait 90

@@ -46,6 +46,7 @@
 #include "host.h"
 #include "platform/platform.h"
 #include "test_hooks.h"
+#include "xcx_bridge_record.h"
 
 #define MAIN 0x7000000000ull
 #define SLOT (MAIN + 0x26d48b0)       // int: the slot lists are recorded into
@@ -128,6 +129,7 @@ int rt_render_job(Cpu *c) {
         __atomic_sub_fetch(&running_jobs, 1, __ATOMIC_SEQ_CST);
     }
     in_job = 1;
+    xcx_bridge_render_job((int)LD32(SLOT));   // the bridge recorder: the update whose job fills this slot
     rt_call(c, F_JOB, 0);
     in_job = 0;
     __atomic_sub_fetch(&running_jobs, 1, __ATOMIC_SEQ_CST);
@@ -207,8 +209,10 @@ int rt_render_list_flip(Cpu *c) {
         }
     }
     in_flip = 1;
+    const int recorded = (int)LD32(SLOT);   // the slot the flip hands to the replay
     rt_call(c, F_FLIP, 0);
     in_flip = 0;
+    xcx_bridge_render_flip(recorded);
     if (wait) __atomic_store_n(&flipping, 0, __ATOMIC_SEQ_CST);
     return 1;
 }

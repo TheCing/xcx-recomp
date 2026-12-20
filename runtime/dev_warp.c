@@ -49,6 +49,7 @@
 #include "host.h"
 #include "platform/platform.h"
 #include "test_hooks.h"
+#include "xcx_bridge_record.h"
 
 extern const char rt_game_name[];
 
@@ -113,10 +114,15 @@ static int facing(float *deg) {
     return 1;
 }
 
-static uint32_t current_zone(void) {
-    uint32_t z = 0;
+static int zone_read(uint32_t *z) {   // 0: the zone could not be read
     uint64_t o = rd64(rd64(MAIN + ZONE_GOT));
-    return o && rd(o + 0xac, &z, 4) ? z : 0;
+    *z = 0;
+    return o && rd(o + 0xac, z, 4);
+}
+
+static uint32_t current_zone(void) {
+    uint32_t z;
+    return zone_read(&z) ? z : 0;
 }
 
 static float dist(const float a[3], const float b[3]) {
@@ -200,8 +206,10 @@ static int warp_position(Cpu *c, uint32_t z, const float to[3], int any_zone, fl
 }
 
 // Entry hook of the game's frame update. Everything the game's functions may change is put back for the update.
-// The dev grant (dev_grant.c, a test hook) runs its calls from here too.
+// The dev grant (dev_grant.c, a test hook) runs its calls from here too, and the bridge recorder (xcx_bridge_record.c)
+// takes its samples.
 void rt_dev_warp_frame(Cpu *c) {
+    xcx_bridge_frame();   // the bridge recorder's leader sample, at the update's entry (nothing while it is off)
     if (TEST_HOOKS_ON()) dev_grant_frame(c);
     int g = __atomic_load_n(&go, __ATOMIC_ACQUIRE), want = GO_REQUEST;
     if (!(g & GO_SETTING) &&
@@ -385,3 +393,8 @@ int dev_warp_player_pos(float p[3]) { return available() && player_pos(p); }
 int dev_warp_player_facing(float *deg) { return available() && facing(deg); }
 
 uint32_t dev_warp_zone(void) { return available() ? current_zone() : 0; }
+
+int dev_warp_zone_read(uint32_t *z) {
+    *z = 0;
+    return available() && zone_read(z);
+}

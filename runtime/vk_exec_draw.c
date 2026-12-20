@@ -2454,9 +2454,13 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart, uint32
         B.st = s, B.st_valid = 1;
     }
     vk_bokeh_draw(ex);         // the scene projection, while far bokeh is on (vk_bokeh.c)
-    if (__atomic_load_n(&scene_camera_on, __ATOMIC_RELAXED))   // the scene camera, once asked for (scene_camera.c)
+    if (__atomic_load_n(&scene_camera_on, __ATOMIC_RELAXED)) {   // the scene camera, once asked for (scene_camera.c)
+        // the viewport as the game set it (draw_viewport adds the upscaler's jitter and the y flip), else the pass
+        const float full[4] = {0, 0, (float)ex->pass_w, (float)ex->pass_h};
         scene_camera_note_draw(ex->ubo[0][0].addr, ex->ubo[0][0].size,
-                               __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED));
+                               __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), ex->has_vp ? ex->vp[0] : full,
+                               ex->pass_w, ex->pass_h);
+    }
     vk_upscale_draw(ex, count);   // the scene camera and the jitter (vk_upscale.c)
     vk_mvsurvey_draw(ex);
     vk_mvprev_draw(ex);

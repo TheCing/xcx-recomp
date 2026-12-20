@@ -20,6 +20,7 @@
 #include "dev_state.h"
 #include "state_log.h"
 #include "dev_warp.h"
+#include "xcx_bridge_record.h"
 #include "fs.h"
 #include "romfs_mods.h"
 #include "collect_sheets.h"
@@ -567,6 +568,7 @@ void rt_boot(void) {
     dev_state_start();
     state_log_start();
     dev_warp_start();
+    xcx_bridge_record_start();   // XCX_BRIDGE_RECORD (runtime/xcx_bridge_record.c)
     cb_addr[0] = hostfn_register("<rtld loader_ready>", cb_loader_ready);
     cb_addr[1] = hostfn_register("<rtld module_inits>", cb_module_inits);
     cb_addr[2] = hostfn_register("<rtld module_finis>", cb_module_finis);
