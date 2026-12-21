@@ -437,7 +437,7 @@ void AXcxViewerActor::Shoot(const FString& Name, double Now)
 	const FString Png = FPaths::ConvertRelativePathToFull(ShotDir / Name + TEXT(".png"));
 	const FString Raw = FPaths::ConvertRelativePathToFull(ShotDir / Name + TEXT(".xbr"));
 	FScreenshotRequest::RequestScreenshot(Png, false, false);
-	FFileHelper::SaveArrayToFile(TArrayView<const uint8>(Cur.Raw, XBR_SAMPLE_BYTES), *Raw);
+	FFileHelper::SaveArrayToFile(TArrayView<const uint8>(Cur.Raw, Cur.Bytes), *Raw);
 	FIntPoint Size(0, 0);
 	if (GEngine && GEngine->GameViewport && GEngine->GameViewport->Viewport) Size = GEngine->GameViewport->Viewport->GetSizeXY();
 	const FString Line = FString::Printf(

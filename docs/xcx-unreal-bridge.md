@@ -185,7 +185,8 @@ that it records nothing.
 $env:XCX_BRIDGE_RECORD = "C:\xcx-recomp\build\xcx-bridge"   # an absolute path: the game runs in its own folder
 ~~~
 
-Each run writes `xbr-<date>-<time>-<pid>.xbr`, a plain sequence of 232-byte samples. The field table, offsets and
+Each run writes `xbr-<date>-<time>-<pid>.xbr`, a plain sequence of 288-byte samples (version 2; readers still take
+version 1's 232-byte samples, which have no enemy). The field table, offsets and
 flags are in [xcx_bridge_format.h](../runtime/xcx_bridge_format.h), all little-endian, no pointers and no game memory.
 Every sample repeats its magic (`XBRS`), version, size and game build, so a reader rejects a foreign or cut-off record
 before it reads a field, and the same record can later be a shared-memory snapshot. Per sample:
@@ -197,6 +198,7 @@ before it reads a field, and the same record can later be a shared-memory snapsh
 | Timing | sequence number, the leader's game update ID, the camera's two update IDs (below), render frame ID, monotonic ns of the leader sample and of the camera, samples dropped before this one |
 | View | the 24 floats of `scene_camera_get`, the viewport the scene's draws set (before upscaler jitter) and the render target's size |
 | Leader | `dev_warp_player_pos` and `dev_warp_player_facing`, each with its own validity flag |
+| Enemy | one followed enemy ([The enemy](#the-enemy)): track number, flags, handle, data ID, level, HP, position, spawn key, the update of its last observation |
 
 **Clocks.** The game update ID counts the game's frame updates since recording began. The leader is sampled at the
 update hook's entry (dev_warp.c `rt_dev_warp_frame`), so sample *U* is the state the updates before *U* left. The
@@ -249,6 +251,43 @@ python tools/xcx_bridge_read.py <recording>.xbr --probe <run>/xcx.log # against 
 python tools/xcx_bridge_read.py <recording>.xbr --lag                 # the camera's delay after a teleport
 ~~~
 
+### The enemy
+
+The recorder follows one enemy at a time ([xcx_bridge_enemy.h](../runtime/xcx_bridge_enemy.h), read by
+[xcx_bridge_enemy.c](../runtime/xcx_bridge_enemy.c) in the same update as the leader): the first enemy the party leader
+targets, kept by its handle after the target moves on. The reads are the co-op observers' (coop_observe.c
+`xcx_coop_observe_enemy`, `xcx_coop_observe_enemy_actor`), which only read and recheck every pointer and handle after
+the copy.
+
+- **Tracks.** Each enemy followed gets the next track number of the run, never reused. A handle the game hands out
+  again starts a new track, so a viewer keyed by track never brings an old proxy back.
+- **Seen, not seen, gone.** `seen` marks an update whose observation passed; without it the values are those of the
+  last observation (its update is recorded). A failed read is not a despawn. A track ends (`gone`, its last sample)
+  only when the game's handle table no longer maps the handle to the actor the track began with, or the scene ends.
+  Then the leader's next target begins the next track.
+- **Spawn key.** The enemy's spawn record (bank, ordinal) from coop_enemy_identity.c
+  `xcx_coop_enemy_identity_for_actor`, looked up once at the start and every 60 updates until found. That lookup
+  refuses an enemy whose spawn record has several members (status 13 in the log), which is most enemies of the test
+  place: one of three tracks there had a key.
+- **Checks.** `xcx_bridge_read.py` lists each track and checks its rules: one start, one handle, one key, nothing after
+  its end, no gap. `--mark-enemy <game shots> <out>` draws the recorded enemy through the recorded camera on the game's
+  own frames (`XCX_SHOTS`), a ring at its feet.
+
+The plan `tools/input/plans/xcx_enemy_track.txt` targets an enemy on Sayram's north-east plain, leaves 480 m (no
+load), comes back, map-jumps away and back. In the run of 20 December 2026 (8,044 samples, no check failed):
+
+| Track | Enemy | How it ended |
+| --- | --- | --- |
+| 1 | data ID 1986, level 10 | its handle stopped naming it one update after the party left (the game removed it); seen in 2,703 of 2,704 samples |
+| 2 | data ID 2062, level 10, spawn key 2:1688 | the map jump's load |
+| 3 | data ID 2019, level 8 | still followed at the end |
+
+On 58 marked game frames the ring sits under the game's own target marker, up to 50 m away.
+
+Not yet shown: a fight and a death (the target opens the battle palette, and A runs the art under its cursor, which the
+save leaves on Overdrive, so the party never drew), and meeting the same spawn again after a return (each return
+targeted the nearest enemy, a different one, and the spawn key is missing for most).
+
 ## The transport
 
 Milestone 2: with `XCX_BRIDGE_SHARE=1`, each XCX process keeps its newest sample in a named shared-memory block,
@@ -262,7 +301,7 @@ the last process holding it lets go), `/xcx-bridge-<pid>` elsewhere (`/dev/shm`;
 so readers check that the pid still runs). A co-op host and guest on one PC each have their own. The layout is in
 [xcx_bridge_share.h](../runtime/xcx_bridge_share.h): a 64-byte header (magic `XBRM`, version, header, block and
 sample sizes, the writer's pid and session, an open or closed state, the sequence counter and the publish time),
-then one 232-byte sample in the recording's format.
+then one sample in the recording's format.
 
 One writer and any number of readers share it through the sequence counter. The writer makes the counter odd,
 copies the sample in, then makes it even. A reader copies the sample and keeps the copy only if the counter was even

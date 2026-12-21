@@ -1,5 +1,5 @@
-// The bridge sample: one camera and one party leader sample, each tagged with where it came from, as the bridge
-// recorder writes it (xcx_bridge_record.c; docs/xcx-unreal-bridge.md, "The recording"). A fixed-width record of
+// The bridge sample: one camera, one party leader and one enemy sample, each tagged with where it came from, as the
+// bridge recorder writes it (xcx_bridge_record.c; docs/xcx-unreal-bridge.md, "The recording"). A fixed-width record of
 // XBR_SAMPLE_BYTES, little-endian, each field at the offset named below. No pointers and no game memory: only values
 // copied out of the game, so a reader on another machine or in another engine can parse it with the table alone
 // (tools/xcx_bridge_read.py reads it). Each sample carries its own magic, version, size and game build, so a stream
@@ -11,8 +11,9 @@
 #include <string.h>
 
 #define XBR_MAGIC 0x53524258u   // "XBRS" in byte order
-#define XBR_VERSION 1u
-#define XBR_SAMPLE_BYTES 232u
+#define XBR_VERSION 2u
+#define XBR_SAMPLE_BYTES 288u
+#define XBR_LEADER_ONLY_BYTES 232u   // version 1: the fields up to XBR_OFF_CAM_JOB, with no enemy; readers still take it
 
 // Offsets (bytes from the start of a sample). Types: u16/u32/u64 unsigned, f32 IEEE single, all little-endian.
 enum {
@@ -38,6 +39,21 @@ enum {
     XBR_OFF_POS = 208,           // f32[3] the party leader's world position
     XBR_OFF_FACING = 220,        // f32  the way the leader faces, degrees (0 +z, 90 +x)
     XBR_OFF_CAM_JOB = 224,       // u64  game update ID of the render job that recorded the camera's command lists
+    // The enemy the recorder follows (xcx_bridge_enemy.h; docs/xcx-unreal-bridge.md, "One enemy"). Zero when
+    // XBR_OFF_ENEMY_TRACK is.
+    XBR_OFF_ENEMY_TRACK = 232,   // u32  the track: 1, 2, ... in the order the recorder began following enemies this
+                                 //      run, never reused; 0 when none is followed
+    XBR_OFF_ENEMY_FLAGS = 236,   // u32  XBE_* below
+    XBR_OFF_ENEMY_HANDLE = 240,  // u32  the game's handle of the enemy's actor (pool index and generation)
+    XBR_OFF_ENEMY_ID = 244,      // u16  the enemy's data ID: its kind (many enemies share one)
+    XBR_OFF_ENEMY_LEVEL = 246,   // u16  level
+    XBR_OFF_ENEMY_HP = 248,      // i32  HP
+    XBR_OFF_ENEMY_MAX_HP = 252,  // i32  maximum HP
+    XBR_OFF_ENEMY_POS = 256,     // f32[3] world position
+    XBR_OFF_ENEMY_BANK = 268,    // u32  spawn key, when XBE_KEY: the bank of the enemy's spawn record
+    XBR_OFF_ENEMY_ORDINAL = 272, // u32  ... and the record's ordinal in it
+    XBR_OFF_ENEMY_GROUP = 276,   // u32  the spawn record's group key (repeats between records; not part of the key)
+    XBR_OFF_ENEMY_SEEN = 280,    // u64  game update ID of the observation the values above come from
 };
 
 // Flags: which fields hold a value. A field whose flag is clear is zero.
@@ -55,6 +71,27 @@ enum {
     XBR_CAM_REPEAT = 1u << 9,   // the camera is the previous sample's (no new frame drawn since)
 };
 
+// The enemy's flags (XBR_OFF_ENEMY_FLAGS).
+enum {
+    XBE_SEEN = 1u << 0,      // observed in this sample's update; clear: the values are the last observation's
+                             //     (XBR_OFF_ENEMY_SEEN), and a missed observation alone says nothing of a despawn
+    XBE_START = 1u << 1,     // the first sample of this track
+    XBE_GONE = 1u << 2,      // the last sample of this track: its handle names another actor or none (the game freed
+                             //     or reused the slot), or the scene ended. The values are the last observation's
+    XBE_DEPLETED = 1u << 3,  // the enemy's HP is depleted (the game's IsDead test; not the end of the battle)
+    XBE_KEY = 1u << 4,       // the spawn key (bank, ordinal) and the group are read
+    XBE_TARGETED = 1u << 5,  // the party leader has this enemy targeted in this update
+};
+
+typedef struct {
+    uint32_t track, flags, handle;
+    uint16_t data_id, level;
+    int32_t hp, max_hp;
+    float pos[3];
+    uint32_t bank, ordinal, group;
+    uint64_t seen;
+} XbrEnemy;
+
 typedef struct {
     char build[8];
     uint64_t session;
@@ -63,6 +100,7 @@ typedef struct {
     float view[12], proj[12], viewport[4];
     uint32_t target[2];
     float pos[3], facing;
+    XbrEnemy enemy;
 } XbrSample;
 
 static inline void xbr_put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8); }
@@ -105,4 +143,17 @@ static inline void xbr_encode(const XbrSample *s, uint8_t out[XBR_SAMPLE_BYTES])
     xbr_putf(out + XBR_OFF_POS, s->pos, 3);
     xbr_putf(out + XBR_OFF_FACING, &s->facing, 1);
     xbr_put64(out + XBR_OFF_CAM_JOB, s->cam_job);
+    const XbrEnemy *e = &s->enemy;
+    xbr_put32(out + XBR_OFF_ENEMY_TRACK, e->track);
+    xbr_put32(out + XBR_OFF_ENEMY_FLAGS, e->flags);
+    xbr_put32(out + XBR_OFF_ENEMY_HANDLE, e->handle);
+    xbr_put16(out + XBR_OFF_ENEMY_ID, e->data_id);
+    xbr_put16(out + XBR_OFF_ENEMY_LEVEL, e->level);
+    xbr_put32(out + XBR_OFF_ENEMY_HP, (uint32_t)e->hp);
+    xbr_put32(out + XBR_OFF_ENEMY_MAX_HP, (uint32_t)e->max_hp);
+    xbr_putf(out + XBR_OFF_ENEMY_POS, e->pos, 3);
+    xbr_put32(out + XBR_OFF_ENEMY_BANK, e->bank);
+    xbr_put32(out + XBR_OFF_ENEMY_ORDINAL, e->ordinal);
+    xbr_put32(out + XBR_OFF_ENEMY_GROUP, e->group);
+    xbr_put64(out + XBR_OFF_ENEMY_SEEN, e->seen);
 }

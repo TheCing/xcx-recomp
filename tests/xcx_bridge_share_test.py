@@ -36,7 +36,8 @@ def whole(s):
             and s.cam_time_ns == k * 1000 + 1 and s.zone == k % 5000 and s.scene == k // 1000
             and s.target == (k & 0xffffffff, k >> 32) and s.view == tuple(f + i for i in range(12))
             and s.proj == tuple(f - i for i in range(12)) and s.viewport == tuple(f * 2 + i for i in range(4))
-            and s.pos == (f, f + 0.5, f + 1.0) and s.facing == f)
+            and s.pos == (f, f + 0.5, f + 1.0) and s.facing == f and s.enemy.track == k & 0xffffffff
+            and s.enemy.seen == k and s.enemy.hp == k % 100000 and s.enemy.pos == (f, f - 0.5, f - 1.0))
 
 
 class SharedBlock(unittest.TestCase):

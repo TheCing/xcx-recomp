@@ -9,8 +9,9 @@ namespace XcxBridge
 {
 	// runtime/xcx_bridge_format.h
 	constexpr uint32 XBR_MAGIC = 0x53524258u;   // "XBRS"
-	constexpr uint32 XBR_VERSION = 1u;
-	constexpr uint32 XBR_SAMPLE_BYTES = 232u;
+	constexpr uint32 XBR_VERSION = 2u;
+	constexpr uint32 XBR_SAMPLE_BYTES = 288u;
+	constexpr uint32 XBR_LEADER_ONLY_BYTES = 232u;   // version 1, before the enemy: still read
 	constexpr int32 XBR_OFF_MAGIC = 0;
 	constexpr int32 XBR_OFF_VERSION = 4;
 	constexpr int32 XBR_OFF_BYTES = 6;
@@ -29,6 +30,10 @@ namespace XcxBridge
 	constexpr int32 XBR_OFF_TARGET = 200;
 	constexpr int32 XBR_OFF_POS = 208;
 	constexpr int32 XBR_OFF_FACING = 220;
+	constexpr int32 XBR_OFF_ENEMY_TRACK = 232;
+	constexpr int32 XBR_OFF_ENEMY_FLAGS = 236;
+	constexpr int32 XBR_OFF_ENEMY_HANDLE = 240;
+	constexpr int32 XBR_OFF_ENEMY_POS = 256;
 	constexpr uint32 XBR_LOADED = 1u << 0;
 	constexpr uint32 XBR_LEADER = 1u << 1;
 	constexpr uint32 XBR_FACING = 1u << 2;
@@ -57,6 +62,7 @@ namespace XcxBridge
 struct XCXBRIDGEVIEWER_API FXcxSample
 {
 	uint8 Raw[XcxBridge::XBR_SAMPLE_BYTES] = {};
+	uint32 Bytes = 0;                        // the sample's size: XBR_SAMPLE_BYTES, or XBR_LEADER_ONLY_BYTES (version 1)
 	FString Build;
 	uint64 Session = 0, Seq = 0, Update = 0, Frame = 0, TimeNs = 0;
 	uint32 Scene = 0, Zone = 0, Flags = 0;
@@ -64,10 +70,14 @@ struct XCXBRIDGEVIEWER_API FXcxSample
 	uint32 Target[2] = {};
 	FVector3f Pos = FVector3f::ZeroVector;   // XCX world units and axes
 	float Facing = 0;                        // degrees, 0 toward XCX +z, 90 toward +x
+	// The followed enemy (runtime/xcx_bridge_enemy.h); all zero in a version 1 sample.
+	uint32 EnemyTrack = 0, EnemyFlags = 0, EnemyHandle = 0;
+	FVector3f EnemyPos = FVector3f::ZeroVector;
 
 	bool Has(uint32 Flag) const { return (Flags & Flag) == Flag; }
 
-	// Decodes 232 bytes; false (and Error says why) on a wrong magic, version or size.
+	// Decodes one sample of version 2 (XBR_SAMPLE_BYTES) or 1 (XBR_LEADER_ONLY_BYTES; the size is in its header, and
+	// B must hold that many bytes); false (and Error says why) on a wrong magic, version or size.
 	bool Parse(const uint8* Bytes, FString& Error);
 };
 

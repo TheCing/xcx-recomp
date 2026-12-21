@@ -1,5 +1,6 @@
 // The bridge recorder (docs/xcx-unreal-bridge.md, "The recording" and "The transport"): every game update makes one
-// sample (xcx_bridge_format.h) of the party leader and the scene camera that shows them. XCX_BRIDGE_RECORD=<folder>
+// sample (xcx_bridge_format.h) of the party leader, the scene camera that shows them, and one enemy the recorder
+// follows (xcx_bridge_enemy.h, read in the same update as the leader). XCX_BRIDGE_RECORD=<folder>
 // writes each to <folder>/xbr-<date>-<time>-<pid>.xbr, for a viewer to replay and for tests to read
 // (tools/xcx_bridge_read.py); XCX_BRIDGE_SHARE=1 puts the newest in this process's shared-memory block
 // (xcx_bridge_share.h) for a viewer to follow live (tools/xcx_bridge_live.py). Either, or both. XCX DE 2.0.0 only: the update hook (recomp/dev_warp.py) and the leader and zone reads
@@ -36,6 +37,7 @@
 #include "platform/platform.h"
 #include "romfs_mods.h"
 #include "scene_camera.h"
+#include "xcx_bridge_enemy.h"
 #include "xcx_bridge_format.h"
 #include "xcx_bridge_share.h"
 #include <math.h>
@@ -117,6 +119,7 @@ typedef struct {   // the leader at the entry of one update
     uint64_t update, time_ns;
     uint32_t flags, zone, scene;
     float pos[3], facing;
+    XbrEnemy enemy;   // the followed enemy (xcx_bridge_enemy.h), read in the same update
 } Leader;
 typedef struct {   // a camera as published, waiting for its leader sample
     uint64_t time_ns;
@@ -165,6 +168,7 @@ static void sample_leader(uint64_t u) {
     if (now) l->flags |= XBR_LOADED;
     else memset(l->pos, 0, sizeof l->pos), l->facing = 0, l->flags &= ~(XBR_LEADER | XBR_FACING);
     l->scene = scene;
+    xcx_bridge_enemy_sample(u, now, &l->enemy);
 }
 
 static void take_camera(uint64_t u) {
@@ -209,6 +213,7 @@ static void emit(uint64_t now) {
         s.seq = ++seq, s.update = l->update, s.time_ns = l->time_ns;
         memcpy(s.pos, l->pos, sizeof s.pos);
         s.facing = l->facing;
+        s.enemy = l->enemy;
         const Cam *c = found >= 0 ? &cams[found] : have_newest && newest.src.update < want ? &newest : NULL;
         if (c && (l->flags & XBR_LOADED) && c->src.update >= scene_start) {
             fill_camera(&s, c);
@@ -271,7 +276,7 @@ static int record_start(const char *dir, time_t now) {
         rt_log("xcx bridge: no writer thread; nothing is recorded");
         return 0;
     }
-    rt_log("xcx bridge: recording the camera and the party leader to %s (session %016llx, %u-byte samples)", path,
+    rt_log("xcx bridge: recording the camera, the party leader and an enemy to %s (session %016llx, %u-byte samples)", path,
            (unsigned long long)session, XBR_SAMPLE_BYTES);
     return 1;
 }
