@@ -170,7 +170,7 @@ prove fallback still works. A second window alone provides no performance win.
 
 ## The recording
 
-The first piece exists: [xcx_bridge_record.c](../runtime/xcx_bridge_record.c) writes one sample per game update while
+Milestone 1 exists: [xcx_bridge_record.c](../runtime/xcx_bridge_record.c) writes one sample per game update while
 `XCX_BRIDGE_RECORD` names a folder, and [xcx_bridge_read.py](../tools/xcx_bridge_read.py) reads it. Off by default:
 unset (or `0`), the update hook and each GPU submission test one global, the scene camera is not asked for and no
 file is made. XCX DE 2.0.0 only, the one build with the update hook and the leader and zone reads; another build logs
@@ -246,7 +246,7 @@ python tools/xcx_bridge_read.py <recording>.xbr --lag                 # the came
 
 ## The transport
 
-The second piece: with `XCX_BRIDGE_SHARE=1`, each XCX process keeps its newest sample in a named shared-memory block,
+Milestone 2: with `XCX_BRIDGE_SHARE=1`, each XCX process keeps its newest sample in a named shared-memory block,
 and [xcx_bridge_live.py](../tools/xcx_bridge_live.py) follows it live. It works alongside `XCX_BRIDGE_RECORD` (the
 same samples go to both) or alone, on 2.0.0 only, and like the recorder it costs nothing while unset. The block is
 made once at start ([xcx_bridge_share.c](../runtime/xcx_bridge_share.c)); each update then copies one encoded sample
@@ -293,12 +293,12 @@ Not yet checked: the POSIX side (`/dev/shm`) has not been built or run; the CI t
 which will be its first run. A co-op host and guest sharing at the same time has not been tried (the names differ by
 pid).
 
-## Proposed pull requests and independent tests
+## Milestones and independent tests
 
-Each row is a separate proposal. Agree on the order in Discussion and open the
-first piece before building the next. Keep the experiment off by default.
+Each row is a milestone: a set of commits on its own branch, tested on its own and merged locally before the next one
+starts. Keep the experiment off by default.
 
-| Order | Change | How to test it before the next change |
+| Milestone | Change | How to test it before the next change |
 | --- | --- | --- |
 | 1 | Record camera and leader samples with their source IDs on 2.0.0 ([The recording](#the-recording)). | Compare against world-probe logs while stationary, running, turning and fast travelling. Verify no recording when disabled, no stale scene after load and safe refusal on unsupported builds. |
 | 2 | Add the local snapshot transport and a console reader ([The transport](#the-transport)). | Replay synthetic samples. Stall, disconnect and restart the reader. Check for torn reads, invalid versions and blocked game frames. |
