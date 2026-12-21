@@ -1070,6 +1070,20 @@ static int own_travel(Cpu *c,uint64_t controller){
     xcx_native_enemy_slot_bind_id(0);xcx_native_enemy_wire_reset();
     return 1;
 }
+int xcx_native_enemy_receive_guest_copy_near(unsigned data,const float xyz[3],float radius){
+    if(local_role!=1 || !xyz)return 0;
+    unsigned saved=xcx_native_enemy_slot();int found=0;
+    for(unsigned s=XCX_NATIVE_GUEST_SLOT_FIRST;s<XCX_NATIVE_ENEMY_SLOTS && !found;s++){
+        xcx_native_enemy_slot_select(s);
+        float at[3];
+        if(!receive.enabled || receive.fault || !receive.actor || resolve(receive.handle)!=receive.actor ||
+           xcx_native_enemy_spec_data()!=data || !rd(receive.actor+0x50,at,sizeof at))continue;
+        float dx=at[0]-xyz[0],dz=at[2]-xyz[2];
+        found=dx*dx+dz*dz<=radius*radius;
+    }
+    xcx_native_enemy_slot_select(saved);
+    return found;
+}
 static int controller_one(Cpu *c,uint64_t controller,unsigned role,int ready,int closing){
     if(!receive.enabled||role!=local_role||receive.retired)return 1;
     if(atomic_flag_test_and_set_explicit(&busy,memory_order_acquire))return 0;

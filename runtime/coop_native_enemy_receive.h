@@ -19,6 +19,9 @@ const char *xcx_native_enemy_receive_prepare_refusal(void);
 uint64_t xcx_native_enemy_receive_retired_id(void);
 /* V193: every host enemy id this guest retired (up to XCX_NATIVE_RETIRED_IDS). */
 unsigned xcx_native_enemy_receive_retired_ids(uint64_t *ids,unsigned capacity);
+/* The host, with native_guest_enemies = share: whether a living copy of one of the guest's enemies (slots 48 to 63)
+   with this data id stands within radius metres (ground plane) of a place. */
+int xcx_native_enemy_receive_guest_copy_near(unsigned data,const float xyz[3],float radius);
 /* V195: a ready copy of a host enemy with this data id, not bound before,
    nearest to xyz within 150 m (V198; 8 m in V195-V197); 0 if none. The guest's own placement spawn of a
    scripted quest enemy is answered with it (see coop_native_enemy_spawn_observe.c). */

@@ -13,6 +13,7 @@
 #include "coop_area_gate.h"
 #include "cfg.h"
 #include "coop_native_enemy_wire.h"
+#include "coop_native_enemy_receive.h"
 #include "coop_native_enemy_spec.h"
 #include "host.h"
 #include "layout.h"
@@ -1279,6 +1280,19 @@ int xcx_native_enemies_natural_spawn(Cpu *c){
         natural_turned++;return 2;
     }
     if(!mode || strcmp(mode,"spawn"))return 0;
+    /* native_guest_enemies = share: while a copy of the guest's own enemy of this kind stands where this placement
+       would put one (60 m, the ground plane), the host turns its own away, so the enemy is there once. The guest
+       retires its own when the host comes near and it is idle (coop_native_guest_enemies.c); the spawner asks
+       again and the host's own takes over. Before, both games placed the same enemy there: a pair run showed the
+       host its own and the guest's copy of one placement (ordinal 262) side by side. */
+    {float at[3];
+     if(xcx_native_guest_enemies_shared() && rd(c->x[4],at,sizeof at) &&
+        xcx_native_enemy_receive_guest_copy_near((unsigned)c->x[3],at,60.0f)){
+        static unsigned notes;
+        if(notes<16){notes++;rt_log("native enemy: placement %u ordinal %u data %u at %.0f %.0f turned away: a copy of the guest's own enemy stands there",
+            (unsigned)c->x[1],(unsigned)c->x[2],(unsigned)c->x[3],at[0],at[2]);}
+        natural_turned++;return 2;
+     }}
     /* The session's controller (slot 0's) must be up, with its creation gate. */
     int up=enemies[0].initialized && !enemies[0].closing && byte_is(enemies[0].controller,0x10e8,1) &&
         xcx_native_player_flow_ready();
