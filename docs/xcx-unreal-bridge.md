@@ -274,19 +274,21 @@ the copy.
   own frames (`XCX_SHOTS`), a ring at its feet.
 
 The plan `tools/input/plans/xcx_enemy_track.txt` targets an enemy on Sayram's north-east plain, leaves 480 m (no
-load), comes back, map-jumps away and back. In the run of 20 December 2026 (8,044 samples, no check failed):
+load), comes back and targets again, map-jumps away and back among the grazing Suids, and fights the enemy it targets
+there to its death. In the run of 21 December 2026 (184 s, no check failed):
 
 | Track | Enemy | How it ended |
 | --- | --- | --- |
-| 1 | data ID 1986, level 10 | its handle stopped naming it one update after the party left (the game removed it); seen in 2,703 of 2,704 samples |
-| 2 | data ID 2062, level 10, spawn key 2:1688 | the map jump's load |
-| 3 | data ID 2019, level 8 | still followed at the end |
+| 1 | data ID 2019, level 8 | its handle stopped naming it one update after the party left (the game removed it) |
+| 2 | data ID 1986, level 9 | the map jump's load |
+| 3 | data ID 1998, level 10 | HP 8,606 down to 0 (`depleted`), then its handle stopped naming it when the game removed the body, 1,300 updates after the target |
 
-On 58 marked game frames the ring sits under the game's own target marker, up to 50 m away.
+On the marked game frames the ring sits under the game's own target marker and, in the fight, under the damage numbers.
+Where the Suids graze changes from run to run (50 to 150 m north of the viewpoint), so the plan walks toward its target
+in bursts; in earlier runs the enemy targeted before the fight once carried a spawn key (2:1688), the others none.
 
-Not yet shown: a fight and a death (the target opens the battle palette, and A runs the art under its cursor, which the
-save leaves on Overdrive, so the party never drew), and meeting the same spawn again after a return (each return
-targeted the nearest enemy, a different one, and the spawn key is missing for most).
+Not yet shown: meeting the same spawn again after a return. Each return targeted the nearest enemy, a different one,
+and the spawn key that would tell is missing for most enemies here.
 
 ## The transport
 

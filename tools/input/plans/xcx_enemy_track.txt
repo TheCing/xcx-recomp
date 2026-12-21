@@ -1,13 +1,20 @@
-# Milestone 5 of docs/xcx-unreal-bridge.md, "One enemy": the bridge recorder follows one enemy through a target, a
-# fight to its death, the party leaving until the game removes the enemies there, a return, and a map jump (a load)
-# and back. The enemy is a level 10 Brass Femina Suid (data ID 2019) grazing some 45 m north of (-1556, 5976), near
+# Milestone 5 of docs/xcx-unreal-bridge.md, "One enemy": the bridge recorder follows an enemy through a target, the
+# party leaving until the game removes the enemies there, a return, and a map jump (a load) back to a fight with the
+# next enemy targeted, to its death. The fight comes last because after one the game held the party where it stood
+# (warps moved it and it was put back). The enemies are the Suids (level 8 to 10) grazing on Sayram's north-east plain, north of (-1556, 5976), near
 # the FN112 point the co-op encounter tests use; the party is level 35.
 # The game brings the player's Skell along on a map jump and sets it down beside the party, where it fills the picture
 # and stands between the camera and the enemies; a short warp (no load) leaves it behind. So each visit arrives 240 m
 # west, at the FN112 point (the load), and then steps 240 m east to the viewpoint. (A map jump straight to 200 m north
 # of the viewpoint, (-1556, -40, 6176), never finished loading, twice.)
-# Targeting (R) opens the battle palette; A runs the art under its cursor, which starts on Draw Weapon: the party draws
-# and fights. The plan never presses anything else, so the cursor stays there.
+# Targeting (R) opens the battle palette with its cursor on Draw Weapon; A draws (the slot then reads Overdrive). The
+# party only attacks in range, and walks slowly with weapons drawn (3.5 m/s). The grazing Suids stood 50 to 150 m north
+# of the viewpoint in the runs, so the fight starts from 104 m north: the leader targets an enemy ahead (R picks one
+# toward the camera's view), then walks toward it in three bursts (2, 4 and 6 s, some 40 m), each followed by a pause
+# in which the party fights should it be in range; an enemy hit comes to the party. The fight goes on by itself
+# (auto-attacks) until the enemy dies. The game then shows its Battle Spoils
+# window, which holds every later move. The fake pad names buttons by position, so its A is the game's cancel: three
+# presses 3 s apart (the window swallows presses while it animates) close the window and leave the spoils.
 #   python tools/run_game.py <build> --plan tools/input/plans/xcx_enemy_track.txt --fast-title \
 #       --env XCX_FAKE_PAD=1 --env XCX_BRIDGE_RECORD=<absolute folder> \
 #       --env XCX_SHOTS=w0-900:1 --env XCX_SHOTS_FULL=1 --env XCX_SHOTS_DIR=<absolute folder> \
@@ -17,17 +24,14 @@ title Enemy track
 nomenu
 world 20
 pos ready
-step t1 Target the Suid and fight it
+step t1 Target an enemy ahead
 warp -1796,-37,5976 @90
 wait 120
 warp -1556,-40,5976 @0
 wait 180
 button R
-wait 60
+wait 600
 pos t1
-button A
-wait 2400
-pos fight
 step away1 Leave until the game removes the enemies here (no load)
 warp +0,0,-240
 wait 120
@@ -40,13 +44,35 @@ wait 300
 button R
 wait 300
 pos back1
-step jump1 A map jump away (a load), and back
+step jump1 A map jump away (a load), back among the herd: target the nearest, fight it to its death
 warp -705,-40,7221
 wait 300
 warp -1796,-37,5976 @90
 wait 120
 warp -1556,-40,5976 @0
-wait 300
+wait 60
+warp -1556,-40,6080 @0
+wait 180
 button R
+wait 60
+button A
+wait 30
+pad 0 -32767 0 0
+wait 120
+pad 0 0 0 0
 wait 300
-pos back2
+pad 0 -32767 0 0
+wait 240
+pad 0 0 0 0
+wait 300
+pad 0 -32767 0 0
+wait 360
+pad 0 0 0 0
+wait 2400
+pos fight
+button A
+wait 180
+button A
+wait 180
+button A
+wait 180
