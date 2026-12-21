@@ -747,6 +747,51 @@ picture there.
 Not covered yet: a producer on another machine (the block is local), HDR output (the shader writes the bytes as SDR),
 and the cost of the per-frame copy at 4K.
 
+## Unreal's frame under the game's interface
+
+Milestone 6, third piece: with `-XcxToGame` the viewer writes each frame of its window into the game's background
+block, and a game started with `XCX_BRIDGE_SHARE=1 XCX_BRIDGE_BACKGROUND=share` draws it in place of its own 3D scene,
+under its own interface.
+
+**How** ([XcxBackgroundOut.h](../unreal/XcxBridgeViewer/Source/XcxBridgeViewer/Public/XcxBackgroundOut.h)): each tick
+the viewer tells its render thread the frame stamp of the sample whose camera it is drawing (the sample's
+`XBR_OFF_FRAME`, the game's own counter). At each present of the window (Slate's `OnBackBufferReadyToPresent`) the
+back buffer is copied into one of four GPU readback buffers, without waiting. At a later present the newest finished
+copy is converted to RGBA bytes and written into the block with that stamp; older finished copies are dropped. The
+viewer writes only while it is live with a camera and the field loaded, so a stale or loading viewer, or one that
+quits, gives the game its own picture back within the age limit. Its status text is off then (`-XcxText` keeps it),
+since it would be drawn under the game's interface. `tests/xcx_viewer_test.py` checks the writer's sizes and offsets
+against [xcx_bridge_bg.h](../runtime/xcx_bridge_bg.h).
+
+~~~powershell
+python tools/run_game.py <build> --plan tools/input/plans/xcx_viewer_live.txt --fast-title --env XCX_BRIDGE_SHARE=1 --env XCX_BRIDGE_BACKGROUND=share --env XCX_AUDIO=none --env XCX_VOLUME=0
+python tools/xcx_viewer.py run -XcxToGame          # once the game is in the field
+~~~
+
+**Live, beside the game** (21 December 2026, both at 1920×1080, the viewer capped at 60 frames a second;
+[xcx_viewer_live.txt](../tools/input/plans/xcx_viewer_live.txt): standing, a camera turn, a run while turning, the main
+menu):
+
+- In the game's screenshots the viewer's frame fills the scene, with the game's own interface over it: clock, area
+  name, minimap, the enemy's level label and the prompt bar.
+- Age: the viewer wrote each frame 2.0 game frames after the game drew the camera it shows (3 to 5 at most). In the
+  first run, with the limit raised to 30 to see the whole spread, the game drew it 2.1 frames old on average and 5 at
+  most, through the stand, the turn, the run and the main menu (the picture in 600 of 600 frames in each report). In
+  a third, at the default limit of 4, through the same plan: 2.0 to 2.1 frames on average, 3 at most, no frame late,
+  the picture in 600 of 600 frames in every report. So the background trails the game's own interface by about two
+  game frames (33 ms at 60 fps):
+  standing still that is nothing; while the camera turns it is two frames of camera motion (milestone 3 measured a
+  median 1.3 px a frame and about 30 px at the 95th percentile while turning).
+- Readbacks: none had to be skipped for want of a free buffer; one or two copies a run were dropped for a newer one.
+- In the second run the viewer quit after 60 s: the game drew its own scene again from the next frame past the limit, and the screenshots show
+  the field. Before the viewer had sent anything (the 40 s Unreal took to start) it drew its own scene too.
+- The game's frame rate with the viewer writing to it: 53.1 to 54.9 fps over whole minutes, as in the runs without it
+  (53.6 and 54.7).
+
+Not covered yet: the lag itself (the game could wait for, or ask for, the frame matching its camera instead of taking
+the newest), a viewer window of another size or aspect (the game stretches it), HDR, and the viewer drawing the
+game's world rather than markers; the shoreline sample (`-XcxSample`) draws one place of it.
+
 ## Milestones and independent tests
 
 Each row is a milestone: a set of commits on its own branch, tested on its own and merged locally before the next one
@@ -759,7 +804,7 @@ starts. Keep the experiment off by default.
 | 3 | Add the Unreal grid, camera and capsule viewer ([The viewer](#the-viewer)). | Replay a synthetic axis test that includes a left/right landmark pair, so a mirrored basis shows at once, then compare live views. Aim for at most two pixels of static landmark error at 1080p. Measure moving error separately. |
 | 4 | Convert and place one local shoreline sample ([The shoreline sample](#the-shoreline-sample)). | Compare three landmarks, the waterline and player foot contact at two camera angles. Reload the area twice. |
 | 5 | Track one enemy as a proxy ([The enemy](#the-enemy); the sphere in [The viewer](#the-viewer)). | Follow its marker through combat, despawn and a return visit. Check that a reused handle never revives the old proxy. |
-| 6 | Test a replacement background beneath XCX's UI ([A background under the interface](#a-background-under-the-interface), [from another process](#a-background-from-another-process)). | Use a generated test pattern. Verify menus, fades, resizing and immediate fallback with no viewer connected. |
+| 6 | Test a replacement background beneath XCX's UI ([A background under the interface](#a-background-under-the-interface), [from another process](#a-background-from-another-process), [Unreal's frame](#unreals-frame-under-the-games-interface)). | Use a generated test pattern. Verify menus, fades, resizing and immediate fallback with no viewer connected. |
 
 After these tests, decide separately whether to pursue full actor animation, world
 streaming and GPU image sharing. The first useful deliverable is a recording that

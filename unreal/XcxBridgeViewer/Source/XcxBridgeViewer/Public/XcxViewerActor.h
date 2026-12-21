@@ -13,6 +13,9 @@
 //   -XcxLit                       keep lighting and post-processing (by default both are off: flat colours, no
 //                                 anti-aliasing, motion blur or exposure, so screenshots measure geometry)
 //   -XcxNoText                    no status text
+//   -XcxToGame                    live: each frame to the game's background block (XcxBackgroundOut.h), for a game
+//                                 started with XCX_BRIDGE_BACKGROUND=share to draw under its interface; no status text
+//                                 then (-XcxText keeps it)
 //   -XcxSample=<file.xsm>         a patch of the game's collision and its sea (tools/xcx_shoreline.py export), drawn in
 //                                 flat colours at its place in the world: ground, rocks, the sea's surface and the
 //                                 dark sea floor under it. The grid and the landmark spheres are left out while it is
@@ -23,6 +26,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "XcxBackgroundOut.h"
 #include "XcxBridgeSource.h"
 #include "XcxViewerActor.generated.h"
 
@@ -77,6 +81,7 @@ private:
 	static const FLinearColor SampleColors[4];
 
 	FXcxBridgeSource Source;
+	TSharedPtr<FXcxBackgroundOut, ESPMode::ThreadSafe> ToGame;   // -XcxToGame
 	FXcxSample Cur;
 	FXcxBridgeSource::EState LastState = FXcxBridgeSource::EState::Failed;
 	bool bSampleShown = false, bHaveSample = false, bHaveCamera = false, bAnchor = false, bText = true, bLit = false, bViewSet = false;

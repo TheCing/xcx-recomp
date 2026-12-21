@@ -146,6 +146,11 @@ void AXcxViewerActor::BeginPlay()
 	StartTime = FPlatformTime::Seconds();
 	bText = !FParse::Param(Cmd, TEXT("XcxNoText"));
 	bLit = FParse::Param(Cmd, TEXT("XcxLit"));
+	if (FParse::Param(Cmd, TEXT("XcxToGame")))
+	{
+		ToGame = MakeShared<FXcxBackgroundOut, ESPMode::ThreadSafe>();
+		bText = FParse::Param(Cmd, TEXT("XcxText"));   // the status lines would be drawn under the game's interface
+	}
 	double Seconds = 0;
 	if (FParse::Value(Cmd, TEXT("XcxSeconds="), Seconds) && Seconds > 0) QuitAfter = StartTime + Seconds;
 	FString Replay;
@@ -216,6 +221,7 @@ void AXcxViewerActor::BeginPlay()
 void AXcxViewerActor::EndPlay(const EEndPlayReason::Type Reason)
 {
 	FlushFrameLog();
+	if (ToGame) ToGame->Stop();
 	Super::EndPlay(Reason);
 }
 
@@ -279,6 +285,11 @@ void AXcxViewerActor::Tick(float DeltaSeconds)
 		Shoot(FString::Printf(TEXT("live_%llu"), Cur.Seq), Now);
 		NextShot = Now + ShotEvery;
 	}
+	// the camera drawn in this frame, for the game to tell how old the picture is when it draws it
+	if (ToGame)
+		ToGame->SetFrame(State == FXcxBridgeSource::EState::Live || State == FXcxBridgeSource::EState::Stale
+				? Source.AttachedPid() : 0,
+			Cur.Frame, State == FXcxBridgeSource::EState::Live && bLoaded && bHaveCamera);
 	if (QuitAfter > 0 && Now > QuitAfter)
 	{
 		FlushFrameLog();

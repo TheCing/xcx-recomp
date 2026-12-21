@@ -51,7 +51,7 @@ static struct {
     int first;                                                // the frame's first draw into a window image is to come
     int outcome, last_outcome;                                // this frame's (NOSCENE until the scene draw), the last
     uint32_t count[OUTCOMES];                                 // frames since the last report, by outcome
-    uint64_t age_sum;                                         // ... the shown pictures' ages, in frames
+    uint64_t age_sum, age_max;                                // ... the shown pictures' ages, in frames
     uint32_t changes;                                         // outcome changes logged
     VkPipelineLayout layout, ilayout;                         // the pattern's; the picture's (with its buffer)
     VkDescriptorSetLayout dsl;
@@ -107,11 +107,11 @@ static void report(void) {
         rt_log("background: the pattern in %u of the last %u frames%s", B.count[SHOWN], REPORT,
                B.count[NOSCENE] ? " (the others had no scene draw into the window image: a load, a movie)" : "");
     else
-        rt_log("background: the shared picture in %u of the last %u frames (%.2f frames old on average)%s%s",
+        rt_log("background: the shared picture in %u of the last %u frames (%.2f frames old on average, %llu at most)%s%s",
                B.count[SHOWN], REPORT, B.count[SHOWN] ? (double)B.age_sum / B.count[SHOWN] : 0.0,
-               n ? "; the game's own picture: " : "", why);
+               (unsigned long long)B.age_max, n ? "; the game's own picture: " : "", why);
     memset(B.count, 0, sizeof B.count);
-    B.age_sum = 0;
+    B.age_sum = B.age_max = 0;
 }
 
 void vk_background_frame(VkImage presented) {
@@ -294,6 +294,7 @@ static int shared_picture(void) {
     if (p.stamp > now || now - p.stamp > B.late) return B.outcome = LATE, -1;
     vmaFlushAllocation(vk_ctx()->vma, B.ring[i].alloc, 0, 4ull * p.w * p.h);
     B.age_sum += now - p.stamp;
+    if (now - p.stamp > B.age_max) B.age_max = now - p.stamp;
     B.pic = p;
     return i;
 }
