@@ -243,6 +243,37 @@ void AXcxViewerActor::BeginPlay()
 				bFlat ? TEXT(" (flat colours)") : TEXT(""), W.Seconds);
 		}
 	}
+	FString CellsDir;
+	if (!GameWorld && FParse::Value(Cmd, TEXT("XcxWorldCells="), CellsDir))
+	{
+		const bool bFlat = FParse::Param(Cmd, TEXT("XcxWorldFlat"));
+		USceneComponent* Root = NewObject<USceneComponent>(this, TEXT("World"));
+		Root->SetupAttachment(GetRootComponent());
+		Root->RegisterComponent();
+		Root->SetHiddenInGame(true, true);
+		Stream = MakeUnique<XcxWorld::FStream>();
+		double Ms = 1000 * Stream->Budget;
+		FParse::Value(Cmd, TEXT("XcxWorldRadius="), Stream->Radius);
+		FParse::Value(Cmd, TEXT("XcxWorldBudget="), Ms);
+		Stream->Budget = Ms / 1000;
+		FParse::Value(Cmd, TEXT("XcxWorldLog="), Stream->LogPath);
+		FString Error;
+		if (Stream->Open(this, Root, CellsDir, bFlat ? SampleColors : nullptr,
+				[this](const FLinearColor& C) { return FlatMaterial(C); }, Error))
+		{
+			GameWorld = Root;
+			UE_LOG(LogTemp, Display, TEXT("xcx viewer: world cells %s: %d cells, loaded within %.0f m of the camera, %.1f ms "
+				"of building a frame%s; memory in use %.0f MB"), *CellsDir, Stream->NumCells(), Stream->Radius,
+				1000 * Stream->Budget, bFlat ? TEXT(" (flat colours)") : TEXT(""),
+				FPlatformMemory::GetStats().UsedPhysical / 1048576.0);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Error, TEXT("xcx viewer: no world drawn from %s: %s"), *CellsDir, *Error);
+			Stream.Reset();
+			Root->DestroyComponent();
+		}
+	}
 	FString SamplePath;
 	if (FParse::Value(Cmd, TEXT("XcxSample="), SamplePath) && !LoadSample(SamplePath))
 	{
@@ -257,6 +288,14 @@ void AXcxViewerActor::EndPlay(const EEndPlayReason::Type Reason)
 {
 	FlushFrameLog();
 	if (ToGame) ToGame->Stop();
+	if (Stream)
+	{
+		Stream->Stop();
+		const FPlatformMemoryStats Mem = FPlatformMemory::GetStats();
+		UE_LOG(LogTemp, Display, TEXT("xcx viewer: world cells: %s; memory in use %.0f MB, at most %.0f MB"),
+			*Stream->Summary(), Mem.UsedPhysical / 1048576.0, Mem.PeakUsedPhysical / 1048576.0);
+		Stream.Reset();
+	}
 	Super::EndPlay(Reason);
 }
 
@@ -307,6 +346,12 @@ void AXcxViewerActor::Tick(float DeltaSeconds)
 	{
 		const bool bShow = bLoaded && !bGone;
 		if (bShow != bWorldShown) GameWorld->SetHiddenInGame(!bShow, true), bWorldShown = bShow, FramesSinceAnchor = 0;
+		// the cells around the camera, in the game's metres (XcxBridgeSample.h: Unreal = 100 * (z, -x, y))
+		if (Stream && bShow)
+		{
+			const FVector C = Camera->GetComponentLocation();
+			Stream->Tick(-C.Y / 100, C.X / 100);
+		}
 	}
 	ShowStatus(Now);
 

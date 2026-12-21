@@ -86,6 +86,40 @@ class AreaTest(unittest.TestCase):
             self.assertTrue(by['sand'][2].endswith('sand.png') and Path(by['sand'][2]).is_absolute())
             self.assertEqual(by['rock'][3:], (1, 0.25, 1))
 
+    def test_cells(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            gltf = make_gltf(d)
+            out = d / 'cells'
+            xcx_world.main(['cells', '--gltf', str(gltf), '--cell', '500', '--out', str(out)])
+            size, mats, props, cells = xcx_world.read_world(out)
+            self.assertEqual(size, 500)
+            by_cell = {(c[0], c[1]): xcx_world.read_cell(out, c) for c in cells}
+            # the terrain triangles in the cells under them: (0, 0) and (2, 0)
+            terrain = {k: sum(len(m[2]) // 3 for m in v[0] if m[0] == 0) for k, v in by_cell.items()}
+            self.assertEqual(terrain.get((0, 0)), 1)
+            self.assertEqual(terrain.get((2, 0)), 1)
+            # the prop placed twice, once in (0, 0) and once in (1, 0), stored once in props.bin
+            placed = sorted((k, round(float(m[0, 3]))) for k, v in by_cell.items() for mi, m in v[1])
+            self.assertEqual(placed, [((0, 0), 10), ((1, 0), 500)])
+            self.assertEqual(len({mi for v in by_cell.values() for mi, m in v[1]}), 1)
+            # the batch, cut into world coordinates: its triangles at x = 5 and x = 900
+            batch = sorted(round(float(m[1][:, 0].min())) for v in by_cell.values() for m in v[0] if m[0] == 1)
+            self.assertEqual(batch, [5, 900])
+
+    def test_large_meshes_are_split(self):
+        rng = np.random.default_rng(1)
+        n = xcx_world.CHUNK * 2 + 5
+        pos = rng.random((n * 3, 3)).astype(np.float32)
+        tri = np.arange(n * 3, dtype=np.uint32).reshape(-1, 3)
+        z = np.zeros((n * 3, 3), np.float32)
+        uv = np.zeros((n * 3, 2), np.float32)
+        pieces = list(xcx_world.split_chunk([(pos, z, uv, tri)]))
+        self.assertEqual([len(p[3]) for p in pieces], [xcx_world.CHUNK, xcx_world.CHUNK, 5])
+        # each piece's triangles are the same corners as before
+        got = np.concatenate([p[0][p[3]] for p in pieces])
+        self.assertTrue(np.array_equal(got, pos[tri]))
+
     def test_refuses_other_files(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / 'x.xwa'

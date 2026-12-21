@@ -923,7 +923,7 @@ converter measures each mesh's own vertices.
    frames, plus load time and the viewer's frame rate. **Done**, results below.
 2. **Streaming.** The world cut into square cells (about 500 m) once; the viewer keeps the cells around the camera the
    bridge sample reports loaded and drops the far ones. Test: a run across several cells with load times, frame rate
-   and memory, and the measure at a second place.
+   and memory, and the measure at a second place. **Done**, results below.
 3. **The sky and closer materials.** The environment model's 11 sky meshes (clouds, sun, planet) at the camera, and
    materials nearer the game's shaders: terrain layers blended as the game blends them (its names pair layers, such as
    `ma02a_Cliff02_ma02a_Lawn01`), normal maps, alpha-tested foliage. Test: mean colour and edges against the game's
@@ -965,7 +965,7 @@ and the viewer live side by side, 1920x1080):
 | Meshes, placements, triangles | 13, 108, 1,617 | 2,014, 85,836, 275,935 |
 | Materials, textures | 8, flat | 448, 95 (2,720 PNG files in the export) |
 | Built at start | 0.01 s | 2.3 to 2.9 s |
-| Viewer frame time, median | 16.7 ms | 16.7 ms (p99 133 ms, while the game loads) |
+| Viewer frame time, median | 16.7 ms | 16.7 ms (p99 133 ms, while the viewer takes its screenshots) |
 
 The 300 m area measured with `xcx_shoreline.py measure` against the game's frames, 8 views over three loads:
 
@@ -982,6 +982,109 @@ up to 7 px above the drawn rocks; the one +7 is a rock cut by the picture's edge
 The textured run has the terrain's base textures, the rocks', and the cliffs' as xc3_gltf assigns them. Not yet as
 the game: foliage is drawn opaque (its alpha is not cut out, so bushes are solid blocks), terrain layers are not
 blended (each triangle shows one layer's texture), there is no sky (black) and no lighting (unlit). Those are piece 3.
+
+The slow frames at the 99th percentile are the viewer's own screenshots, not the game's loads. In the three textured
+runs, 226 of the 230 viewer frames over 33 ms fall on a frame where `-XcxShots` read the picture back. The game's
+interval between published frames is as long at those moments: the readback holds the GPU the two programs share.
+Piece 2's frame-rate run, without screenshots, confirms it.
+
+### Piece 2: streaming in cells
+
+```
+python tools/xcx_world.py cells --gltf <GameData>/export2/ma9990.gltf --out <GameData>/world/cells
+python tools/xcx_viewer.py run -XcxWorldCells=<GameData>/world/cells [-XcxWorldRadius=1500] [-XcxWorldBudget=4]
+    [-XcxWorldLog=<file.csv>] [-XcxWorldFlat] -XcxSample=... ...
+```
+
+`cells` cuts the whole map once into square cells of 500 m. Each terrain or batch triangle goes to the cell under its
+centre and each placed prop to the cell under its origin. A prop mesh is stored once for every cell that places it.
+The world folder holds three files: `world.xww` (materials, prop mesh table, cell table), `props.bin` and `cells.bin`.
+Their format is in the docstring of [xcx_world.py](../tools/xcx_world.py).
+
+The viewer's streamer is [XcxWorld.cpp](../unreal/XcxBridgeViewer/Source/XcxBridgeViewer/Private/XcxWorld.cpp)
+`XcxWorld::FStream`. Each tick it takes the camera's position from the bridge and works on the game thread within a
+budget:
+
+- It asks for the cells within the radius (1.5 km), nearest first, up to eight at once.
+- A pool thread reads a cell's meshes and placements, and the prop meshes and textures no earlier cell claimed.
+- The game thread builds what was read, in steps: a texture, a prop mesh, a cell's mesh, and then one instanced
+  component per prop mesh. It builds the nearest cells first.
+- A cell past the radius plus one cell is dropped, the farthest first and one a tick. Prop meshes and textures stay
+  for the cells that come later.
+
+Four things in it were found by running it:
+
+| Found | Change |
+| --- | --- |
+| A cell's terrain built as one mesh (up to 8 MB) held a frame for 85 ms | `cells` cuts a cell's terrain and batches into meshes of at most 4,096 triangles (about 10 ms each) |
+| Placing all of a cell's props in one step took up to 60 ms | one instanced component a step |
+| After a map jump about thirty cells are dropped at once: up to 111 ms in one tick | one drop a tick, the farthest first |
+| Cells came in the order they were read: the view at the arrival point waited for cells far away, 3.3 s at the median | the nearest built first; while a cell within 300 m is not drawn yet, the budget is 30 ms instead of 4 |
+
+The whole map cuts into 566 cells in 18 s: 474 MB, the largest cell 8.1 MB, 5,671,296 terrain and batch triangles,
+11,398 prop meshes placed 945,248 times, 9,261 materials.
+
+**Results.** The plan [xcx_world_cells.txt](../tools/input/plans/xcx_world_cells.txt) visits these places:
+
+1. the beach;
+2. 2 km south along the coast, in warps of about 500 m;
+3. a second shoreline 1 km north of the beach, from two angles;
+4. a map jump of 2.4 km north-west;
+5. back to the beach.
+
+The game and the viewer ran live side by side at 1920x1080.
+
+The cell log of the flat run with screenshots:
+
+| | |
+| --- | --- |
+| Cells loaded, dropped, most at once | 146, 104, 52 |
+| Prop meshes built | 5,739 |
+| Time from a cell being asked for to being drawn | 0.7 s at the median, 3.7 s at the 90th percentile, 8.0 s at most (after the 2.4 km jump) |
+| Build tick (budget 4 ms) | 4.6 ms at the median, 30 ms at the 99th percentile, 36.5 ms at most |
+| Slowest step | a prop mesh 20 ms, a cell's mesh 11 ms, a component 2 ms, a drop 35 ms (1.4 ms at the median) |
+| Memory in use | 1.9 GB before the first cell, 3.9 GB at most |
+
+The textured run, without screenshots, measures frame rate and memory:
+
+| | |
+| --- | --- |
+| Textures made | 363 |
+| Time from asked to drawn | 0.6 s at the median, 3.9 s at the 90th percentile, 8.3 s at most |
+| Build tick | 4.5 ms at the median, 31 ms at the 99th percentile, 42 ms at most |
+| Viewer frame time | 16.7 ms at the median, 21.8 ms at the 99th percentile; 20 of 5,795 frames over 33 ms, 4 over 50 ms |
+| Memory in use | 1.9 GB before the first cell, 4.6 GB at most |
+
+The two longest frames, 88 and 108 ms, fall while the game is loading after a map jump. The game publishes frame 0
+then, and its own interval between frames is as long. Without screenshots the 99th percentile is 21.8 ms, against
+133 ms in piece 1's textured runs, which took them.
+
+The shoreline measure at the beach and at the second shoreline, flat colours:
+
+| View | Waterline | Rock bottoms | Rock tops | Feet |
+| --- | --- | --- | --- | --- |
+| The beach, arriving | 0 px (1,393 columns) | 0, 0, 0 px | +1, +1.5 | 4 mm below, 1.0 px |
+| Second shoreline, north-east | −1 px (609 columns) | 0, −3, −3 px | 0, +5, −8.5 | 1.0 px |
+| Second shoreline, south-east | none found: surf over the foreground | 0, 0, −1 px | +2, −1, +4.5 | 1.0 px |
+| The beach, back again | −1 px (1,389 columns) | +1, 0, 0 px | +1, +4, −4 | 1.0 px |
+
+In the north-east view, the two −3 px bottoms are a cliff on the far shore (93 columns) and a small rock standing in
+the water (10 columns), whose foot is under the game's translucent sea. On the warps south along the coast the view
+is a cliff face, with nothing to measure. In the far view after the jump, the party's Skells stand in front of the
+camera in the game's frame, so that view is not measured. The check's overall result, 6 px, comes from that view.
+
+The measure was changed twice to read these pictures:
+
+- A patch of rock cut by the picture's top edge is skipped. It is overhead, such as the arch's underside or a tree's
+  crown, where the patch's lower edge is a prop meeting the terrain it belongs to. In the game's picture it is the
+  same rock, with no edge there.
+- Columns under the game's minimap are skipped.
+
+The waits after the long map jumps went from 2 s to 5 s. With 2 s the plan's short warp came before the game set the
+Skell down, so the Skell stood in front of the view.
+
+What is still missing: the rocks of the far views pop in as their cells arrive. Nothing stands in for a cell that is
+not drawn yet, such as a coarse level of detail for the whole map. That belongs with piece 4's choice of format.
 
 ## Milestones and independent tests
 

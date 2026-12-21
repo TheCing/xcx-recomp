@@ -22,6 +22,9 @@
 //   -XcxWorld=<file.xwa>          the game's world around a place (tools/xcx_world.py area): terrain and placed models
 //                                 with their base colour textures; with -XcxSample, only the sample's sea is drawn.
 //                                 -XcxWorldFlat: in the flat sample colours instead (sand for terrain, grey for props)
+//   -XcxWorldCells=<dir>          the game's world cut into cells (tools/xcx_world.py cells), streamed around the camera:
+//                                 -XcxWorldRadius=<m> (1500) the cells loaded, -XcxWorldBudget=<ms> (4) of building a
+//                                 frame, -XcxWorldLog=<file.csv> a line per cell loaded or dropped; -XcxWorldFlat too
 //   -XcxSample=<file.xsm>         a patch of the game's collision and its sea (tools/xcx_shoreline.py export), drawn in
 //                                 flat colours at its place in the world: ground, rocks, the sea's surface and the
 //                                 dark sea floor under it. The grid and the landmark spheres are left out while it is
@@ -34,6 +37,7 @@
 #include "GameFramework/Actor.h"
 #include "XcxBackgroundOut.h"
 #include "XcxBridgeSource.h"
+#include "XcxWorld.h"
 #include "XcxViewerActor.generated.h"
 
 class UCameraComponent;
@@ -71,6 +75,7 @@ private:
 	UPROPERTY() TObjectPtr<USceneComponent> GameWorld;                 // -XcxWorld
 	UPROPERTY() TArray<TObjectPtr<UObject>> WorldObjects;          // its meshes, materials and textures
 	bool bWorldShown = false;
+	TUniquePtr<XcxWorld::FStream> Stream;                          // -XcxWorldCells
 
 	// The followed enemy's proxy: made for one track and removed when that track ends or another begins, so nothing
 	// of an old track (a reused handle) carries over. EnemyLook is the colour it has: 0 none yet, 1 observed, 2 not
