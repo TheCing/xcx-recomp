@@ -1,7 +1,8 @@
-// The bridge recorder (docs/xcx-unreal-bridge.md, "The recording"): while XCX_BRIDGE_RECORD names a folder, every
-// game update writes one sample (xcx_bridge_format.h) of the party leader and the scene camera that shows them to
-// <folder>/xbr-<date>-<time>-<pid>.xbr, for a viewer outside the game to replay and for tests to read
-// (tools/xcx_bridge_read.py). XCX DE 2.0.0 only: the update hook (recomp/dev_warp.py) and the leader and zone reads
+// The bridge recorder (docs/xcx-unreal-bridge.md, "The recording" and "The transport"): every game update makes one
+// sample (xcx_bridge_format.h) of the party leader and the scene camera that shows them. XCX_BRIDGE_RECORD=<folder>
+// writes each to <folder>/xbr-<date>-<time>-<pid>.xbr, for a viewer to replay and for tests to read
+// (tools/xcx_bridge_read.py); XCX_BRIDGE_SHARE=1 puts the newest in this process's shared-memory block
+// (xcx_bridge_share.h) for a viewer to follow live (tools/xcx_bridge_live.py). Either, or both. XCX DE 2.0.0 only: the update hook (recomp/dev_warp.py) and the leader and zone reads
 // (dev_warp.c) exist for that build alone, and another build logs that it refuses and records nothing. Unset, nothing
 // here runs: the update hook and the GPU submission each test one global, and the scene camera is not asked for.
 //
@@ -27,7 +28,8 @@
 // camera whose submission was queued before the scene began is never attached to it.
 //
 // The samples go through a ring to a writer thread: the game thread never waits on the file. A full ring drops the
-// sample and the next one written says how many were lost (XBR_OFF_DROPPED).
+// sample and the next one written says how many were lost (XBR_OFF_DROPPED). The shared block is written in place,
+// with no allocation and no wait: a reader that is slow, stalled or gone only misses samples.
 #include "xcx_bridge_record.h"
 #include "dev_warp.h"
 #include "host.h"
@@ -35,6 +37,7 @@
 #include "romfs_mods.h"
 #include "scene_camera.h"
 #include "xcx_bridge_format.h"
+#include "xcx_bridge_share.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -51,7 +54,9 @@ static int on;
 static uint64_t update_id;   // game thread writes, any thread reads
 static uint64_t session;
 static FILE *out;
+static int out_ok;           // the file is written; the writer thread clears it when a write fails
 static char path[600];
+static XbmBlock share;       // XCX_BRIDGE_SHARE: the newest sample for a viewer (xcx_bridge_share.h)
 
 uint64_t xcx_bridge_update_id(void) { return __atomic_load_n(&update_id, __ATOMIC_RELAXED); }
 
@@ -75,15 +80,20 @@ static uint8_t ring[RING][XBR_SAMPLE_BYTES];
 static uint64_t ring_head, ring_tail;   // head: written by the game thread; tail: by the writer
 static uint32_t dropped, dropped_total;
 
-static void push(XbrSample *s) {   // game thread
-    uint64_t h = ring_head, t = __atomic_load_n(&ring_tail, __ATOMIC_ACQUIRE);
-    if (h - t >= RING) {
-        dropped++, dropped_total++;
-        return;
-    }
-    s->dropped = dropped, dropped = 0;
-    xbr_encode(s, ring[h % RING]);
-    __atomic_store_n(&ring_head, h + 1, __ATOMIC_RELEASE);
+// Game thread: the sample into the file's ring and the shared block, encoded once. The block always takes it; the
+// ring drops it when full, and the next sample it takes says how many it dropped.
+static void push(XbrSample *s) {
+    static uint8_t spare[XBR_SAMPLE_BYTES];   // the encoding when the ring has no room (or no file)
+    const uint64_t h = ring_head;
+    const int rec = __atomic_load_n(&out_ok, __ATOMIC_RELAXED);
+    const int room = rec && h - __atomic_load_n(&ring_tail, __ATOMIC_ACQUIRE) < RING;
+    if (rec && !room) dropped++, dropped_total++;
+    if (room) s->dropped = dropped, dropped = 0;
+    if (!room && !share.b) return;
+    uint8_t *b = room ? ring[h % RING] : spare;
+    xbr_encode(s, b);
+    if (share.b) xbm_publish(share.b, b, plat_now_ns());
+    if (room) __atomic_store_n(&ring_head, h + 1, __ATOMIC_RELEASE);
 }
 
 static void writer(void *arg) {
@@ -94,7 +104,7 @@ static void writer(void *arg) {
         for (; t != h; t++)
             if (fwrite(ring[t % RING], XBR_SAMPLE_BYTES, 1, out) != 1) {
                 rt_log("xcx bridge: writing %s failed; recording stops", path);
-                __atomic_store_n(&on, 0, __ATOMIC_RELAXED);
+                __atomic_store_n(&out_ok, 0, __ATOMIC_RELAXED);
                 return;
             }
         fflush(out);
@@ -241,15 +251,9 @@ static uint64_t mix(uint64_t x) {   // splitmix64
     return x ^ (x >> 31);
 }
 
-void xcx_bridge_record_start(void) {
-    char dir[512];
-    if (!plat_getenv("XCX_BRIDGE_RECORD", dir, sizeof dir) || !dir[0] || !strcmp(dir, "0")) return;
-    if (!dev_warp_available()) {
-        rt_log("xcx bridge: XCX_BRIDGE_RECORD needs the 2.0.0 game (this is %s); nothing is recorded", rt_game_name);
-        return;
-    }
+// XCX_BRIDGE_RECORD=<folder>: the file. 1 when it is open and its writer thread runs.
+static int record_start(const char *dir, time_t now) {
     plat_file_mkdir_p(dir);
-    time_t now = time(NULL);
     struct tm *tm = localtime(&now);
     char stamp[32] = "unknown";
     if (tm) strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", tm);
@@ -257,16 +261,45 @@ void xcx_bridge_record_start(void) {
     out = fopen(path, "wb");
     if (!out) {
         rt_log("xcx bridge: cannot create %s; nothing is recorded", path);
-        return;
+        return 0;
     }
-    session = mix(plat_now_ns() ^ mix((uint64_t)now) ^ ((uint64_t)plat_process_id() << 32));
-    if (!session) session = 1;
+    __atomic_store_n(&out_ok, 1, __ATOMIC_RELEASE);
     if (!plat_thread_spawn(writer, NULL, "xcx bridge", 64 << 10)) {
+        __atomic_store_n(&out_ok, 0, __ATOMIC_RELEASE);
         fclose(out);
+        out = NULL;
         rt_log("xcx bridge: no writer thread; nothing is recorded");
-        return;
+        return 0;
     }
-    __atomic_store_n(&on, 1, __ATOMIC_RELEASE);
     rt_log("xcx bridge: recording the camera and the party leader to %s (session %016llx, %u-byte samples)", path,
            (unsigned long long)session, XBR_SAMPLE_BYTES);
+    return 1;
+}
+
+// XCX_BRIDGE_SHARE=1: the shared block, named after this process.
+static int share_start(void) {
+    if (!xbm_create(&share, plat_process_id(), session)) {
+        rt_log("xcx bridge: cannot make the shared memory block %s; nothing is shared", share.name);
+        return 0;
+    }
+    rt_log("xcx bridge: sharing the newest sample in %s (session %016llx, %u-byte block)", share.name,
+           (unsigned long long)session, XBM_BYTES);
+    return 1;
+}
+
+void xcx_bridge_record_start(void) {
+    char dir[512], sh[8];
+    const int want_record = plat_getenv("XCX_BRIDGE_RECORD", dir, sizeof dir) && dir[0] && strcmp(dir, "0");
+    const int want_share = plat_getenv("XCX_BRIDGE_SHARE", sh, sizeof sh) && sh[0] && strcmp(sh, "0");
+    if (!want_record && !want_share) return;
+    if (!dev_warp_available()) {
+        rt_log("xcx bridge: XCX_BRIDGE_RECORD and XCX_BRIDGE_SHARE need the 2.0.0 game (this is %s); nothing is "
+               "recorded or shared", rt_game_name);
+        return;
+    }
+    const time_t now = time(NULL);
+    session = mix(plat_now_ns() ^ mix((uint64_t)now) ^ ((uint64_t)plat_process_id() << 32));
+    if (!session) session = 1;
+    const int rec = want_record && record_start(dir, now), shared = want_share && share_start();
+    if (rec || shared) __atomic_store_n(&on, 1, __ATOMIC_RELEASE);
 }

@@ -59,6 +59,8 @@ TESTS = [
     (['tests/flags_check.py'], BOTH, [], "runtime/cpu.h's flag helpers"),
     (['tests/xcx_bridge_test.py', '-v'], BOTH, [],
      'the bridge recording (runtime/xcx_bridge_format.h) on synthetic samples, read back with tools/xcx_bridge_read.py'),
+    (['tests/xcx_bridge_share_test.py', '-v'], BOTH, [],
+     "the bridge's shared-memory block (runtime/xcx_bridge_share.c): torn reads, reader and writer restarts, refusals"),
     (['tests/avatar_hair_check.py'], BOTH, [], "the creator's hairstyle hooks and the other gender's fit on a made-up UI object"),
     (['tests/avatar_beard_check.py'], BOTH, [], "the creator's Mustache and Beard styles on a made-up UI object, head and picks file"),
     (['tests/player_model_check.py'], BOTH, [], "which field models are the player's, on a made-up region of holder records"),

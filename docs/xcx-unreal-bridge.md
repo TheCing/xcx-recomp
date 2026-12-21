@@ -64,8 +64,8 @@ functions or send co-op commands. A single-player session should work with netwo
    with the saved leader sample for that update. Until the pairing is verified,
    label the result approximate. A fixed one-frame delay can fail under load.
 3. **Publish a complete snapshot.** Start with a local recording under
-   `build/xcx-bridge/` so a test can replay it without running the game. Then use a
-   Windows shared-memory mapping per XCX process. One writer and one reader need no
+   `build/xcx-bridge/` so a test can replay it without running the game ([The recording](#the-recording)). Then use a
+   Windows shared-memory mapping per XCX process ([The transport](#the-transport)). One writer and one reader need no
    slot ownership: a sequence counter around a single snapshot is enough. The writer
    makes the counter odd, writes, then makes it even. The reader copies the snapshot
    and keeps the copy only if the counter was even and unchanged on both sides of the
@@ -244,6 +244,55 @@ python tools/xcx_bridge_read.py <recording>.xbr --probe <run>/xcx.log # against 
 python tools/xcx_bridge_read.py <recording>.xbr --lag                 # the camera's delay after a teleport
 ~~~
 
+## The transport
+
+The second piece: with `XCX_BRIDGE_SHARE=1`, each XCX process keeps its newest sample in a named shared-memory block,
+and [xcx_bridge_live.py](../tools/xcx_bridge_live.py) follows it live. It works alongside `XCX_BRIDGE_RECORD` (the
+same samples go to both) or alone, on 2.0.0 only, and like the recorder it costs nothing while unset. The block is
+made once at start ([xcx_bridge_share.c](../runtime/xcx_bridge_share.c)); each update then copies one encoded sample
+into it, with no allocation, no lock and no wait.
+
+The block is named after the process: `Local\xcx-bridge-<pid>` on Windows (a pagefile-backed mapping that goes when
+the last process holding it lets go), `/xcx-bridge-<pid>` elsewhere (`/dev/shm`; a crashed game leaves it behind,
+so readers check that the pid still runs). A co-op host and guest on one PC each have their own. The layout is in
+[xcx_bridge_share.h](../runtime/xcx_bridge_share.h): a 64-byte header (magic `XBRM`, version, header, block and
+sample sizes, the writer's pid and session, an open or closed state, the sequence counter and the publish time),
+then one 232-byte sample in the recording's format.
+
+One writer and any number of readers share it through the sequence counter. The writer makes the counter odd,
+copies the sample in, then makes it even. A reader copies the sample and keeps the copy only if the counter was even
+and the same before and after; otherwise it tries again or keeps its last sample. The writer never looks at a reader,
+so a slow, stalled, killed or missing reader only misses samples.
+
+~~~powershell
+python tools/xcx_bridge_live.py              # the first game with a block, then the next one after it exits
+python tools/xcx_bridge_live.py --pid 1234   # one process; --list shows every process with a block
+~~~
+
+The reader refuses a block whose magic, version or sizes it does not know, and a sample that fails the recording's
+checks. With `--check` it exits 1 if a sample goes backwards. At the end it prints the samples it kept, those the
+game published that it never saw, and the copies it turned down because the game was writing.
+
+**Checks without the game.** `tests/xcx_bridge_share_test.py` builds `tests/xcx_bridge_share_check.c` with the real
+writer code and runs:
+
+- A writer thread publishing as fast as it can against a reader that pauses in the middle of each copy: 20,000 kept
+  copies, none torn, and many turned down. As a control, the same paused copy without the counter tears.
+- The Python reader against a writer at 500 samples a second, with the same pause: none torn, the control tears.
+- A reader killed and another started on the same block, a writer that exits and another that starts (the reader
+  follows both), and a block with a wrong version or sample size, which is refused.
+
+**In the game** (standing still, the perf log on, the reader looking 240 times a second): with the reader attached
+for 30 s in the middle of a run it kept all 1,740 samples the game published, missed none and turned down 8.
+Frame times did not change: 57.3, 58.4 and 59.2 fps before, during and after it in one run, as the scene settled;
+59.9 with the reader and 59.6 without in a second run where the reader came first. One 344 ms frame fell inside the
+first run's reader window and did not come back in the second. The recording made alongside was whole: 7,659
+samples, none dropped, the same session as the block.
+
+Not yet checked: the POSIX side (`/dev/shm`) has not been built or run; the CI test list runs the test on Linux too,
+which will be its first run. A co-op host and guest sharing at the same time has not been tried (the names differ by
+pid).
+
 ## Proposed pull requests and independent tests
 
 Each row is a separate proposal. Agree on the order in Discussion and open the
@@ -252,7 +301,7 @@ first piece before building the next. Keep the experiment off by default.
 | Order | Change | How to test it before the next change |
 | --- | --- | --- |
 | 1 | Record camera and leader samples with their source IDs on 2.0.0 ([The recording](#the-recording)). | Compare against world-probe logs while stationary, running, turning and fast travelling. Verify no recording when disabled, no stale scene after load and safe refusal on unsupported builds. |
-| 2 | Add the local snapshot transport and a console reader. | Replay synthetic samples. Stall, disconnect and restart the reader. Check for torn reads, invalid versions and blocked game frames. |
+| 2 | Add the local snapshot transport and a console reader ([The transport](#the-transport)). | Replay synthetic samples. Stall, disconnect and restart the reader. Check for torn reads, invalid versions and blocked game frames. |
 | 3 | Add the Unreal grid, camera and capsule viewer. | Replay a synthetic axis test that includes a left/right landmark pair, so a mirrored basis shows at once, then compare live views. Aim for at most two pixels of static landmark error at 1080p. Measure moving error separately. |
 | 4 | Convert and place one local shoreline sample. | Compare three landmarks, the waterline and player foot contact at two camera angles. Reload the area twice. |
 | 5 | Track one enemy as a proxy. | Follow its marker through combat, despawn and a return visit. Check that a reused handle never revives the old proxy. |
