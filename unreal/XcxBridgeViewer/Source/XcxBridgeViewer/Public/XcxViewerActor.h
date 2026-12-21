@@ -15,7 +15,16 @@
 //   -XcxNoText                    no status text
 //   -XcxToGame                    live: each frame to the game's background block (XcxBackgroundOut.h), for a game
 //                                 started with XCX_BRIDGE_BACKGROUND=share to draw under its interface; no status text
-//                                 then (-XcxText keeps it)
+//                                 then (-XcxText keeps it); -XcxToGameLog=<file.csv>: the game's frame at each stage;
+//                                 -XcxToGameNoWait: copies read back without waiting (a frame later)
+//   -XcxPredict=<frames>          the camera moved this many game frames ahead along its motion (0: as the game drew it);
+//                                 with -XcxToGame by default as many as the game shows the pictures late (SetCamera)
+//   -XcxWorld=<file.xwa>          the game's world around a place (tools/xcx_world.py area): terrain and placed models
+//                                 with their base colour textures; with -XcxSample, only the sample's sea is drawn.
+//                                 -XcxWorldFlat: in the flat sample colours instead (sand for terrain, grey for props)
+//   -XcxWorldCells=<dir>          the game's world cut into cells (tools/xcx_world.py cells), streamed around the camera:
+//                                 -XcxWorldRadius=<m> (1500) the cells loaded, -XcxWorldBudget=<ms> (4) of building a
+//                                 frame, -XcxWorldLog=<file.csv> a line per cell loaded or dropped; -XcxWorldFlat too
 //   -XcxSample=<file.xsm>         a patch of the game's collision and its sea (tools/xcx_shoreline.py export), drawn in
 //                                 flat colours at its place in the world: ground, rocks, the sea's surface and the
 //                                 dark sea floor under it. The grid and the landmark spheres are left out while it is
@@ -28,6 +37,7 @@
 #include "GameFramework/Actor.h"
 #include "XcxBackgroundOut.h"
 #include "XcxBridgeSource.h"
+#include "XcxWorld.h"
 #include "XcxViewerActor.generated.h"
 
 class UCameraComponent;
@@ -62,6 +72,10 @@ private:
 	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> LeaderParts;
 	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Landmarks;
 	UPROPERTY() TObjectPtr<UProceduralMeshComponent> Sample;
+	UPROPERTY() TObjectPtr<USceneComponent> GameWorld;                 // -XcxWorld
+	UPROPERTY() TArray<TObjectPtr<UObject>> WorldObjects;          // its meshes, materials and textures
+	bool bWorldShown = false;
+	TUniquePtr<XcxWorld::FStream> Stream;                          // -XcxWorldCells
 
 	// The followed enemy's proxy: made for one track and removed when that track ends or another begins, so nothing
 	// of an old track (a reused handle) carries over. EnemyLook is the colour it has: 0 none yet, 1 observed, 2 not
@@ -89,6 +103,14 @@ private:
 	uint32 AnchorScene = 0, AnchorPid = 0;
 	FVector3f Anchor = FVector3f::ZeroVector;
 	double StartTime = 0, QuitAfter = 0;
+	// the camera's motion, for moving it ahead (SetCamera): the last new camera, in Unreal's space
+	float Predict = -1;   // -XcxPredict; negative: the game's lateness with -XcxToGame, else none
+	float Ahead = 0;      // the frames the camera drawn now was moved ahead by
+	bool bPrevCam = false;
+	uint64 PrevCamFrame = 0;
+	uint32 PrevCamScene = 0;
+	FVector PrevCamLoc = FVector::ZeroVector;
+	FQuat PrevCamRot = FQuat::Identity;
 
 	// screenshots
 	FString ShotDir;
@@ -103,6 +125,7 @@ private:
 	UStaticMeshComponent* AddPart(const TCHAR* Name, const TCHAR* Mesh, USceneComponent* Parent);
 	void Paint(UMeshComponent* Part, const FLinearColor& Color, int32 Section = 0);
 	bool LoadSample(const FString& Path);
+	UMaterialInterface* FlatMaterial(const FLinearColor& Color);
 	void TakeSample(const FXcxSample& S);
 	void SetCamera(const FXcxSample& S);
 	void FindAnchor(const FXcxSample& S);

@@ -1,0 +1,60 @@
+# The bridge viewer's world streamed in cells (docs/xcx-unreal-bridge.md, "Piece 2: streaming"): the party at the beach
+# of the shoreline sample, then warped south along the coast in steps of about 500 m (a cell's size) for 2 km, then
+# to a second shoreline 1 km north of the beach, seen at two angles, then a map jump 3.5 km north-west and back to the
+# beach. The viewer, run
+# beside it with -XcxWorldCells, loads the cells around the camera as it moves and drops the ones it leaves. Each view
+# is held still for a few seconds: the viewer's screenshots of it are measured against the game's own.
+#   python tools/run_game.py <build> --plan tools/input/plans/xcx_world_cells.txt --fast-title \
+#       --env XCX_FAKE_PAD=1 --env XCX_BRIDGE_SHARE=1 --env XCX_BRIDGE_RECORD=<absolute folder> \
+#       --env XCX_SHOTS=w0-600:2 --env XCX_SHOTS_FULL=1 --env XCX_SHOTS_DIR=<absolute folder> \
+#       --env XCX_AUDIO=none --env XCX_VOLUME=0
+title World cells
+nomenu
+world 20
+pos ready
+# As in xcx_shoreline.txt: a map jump to the spit, then a short warp to the viewpoint, which leaves the Skell behind.
+step a1 The beach, angle A: looking west-north-west at the rocks along the shore
+warp -1225,-60,4640 @0
+wait 120
+warp -1235,-60,4468 @285
+turn @-75 -8
+wait 420
+pos a1
+step walk South along the coast, a cell at a time (the ground there is up to -55: each warp starts above it)
+warp -1100,-30,3900 @180
+wait 180
+warp -1000,-30,3400 @180
+wait 180
+warp -900,-30,2900 @180
+wait 180
+warp -800,-30,2500 @180
+wait 180
+pos walk
+# The second shoreline, 1 km north of the first: a sand strip with the water east of it. As at the beach, a map jump
+# to a spot 170 m north, then a short warp to the viewpoint, which leaves the Skell behind. After a jump this long the
+# wait is 5 s: with 2 s the short warp came before the Skell was set down, and it stood in front of the view.
+step s1 The second shoreline, looking north-east over the water
+warp -1400,-60,5620 @180
+wait 300
+warp -1375,-60,5450 @60
+turn @60 -8
+wait 420
+pos s1
+step s2 The second shoreline, looking south-east over the water
+warp -1375,-60,5450 @120
+turn @120 -8
+wait 420
+pos s2
+step far A map jump north-west, to the coast at (-3250, 6750), then a step away from the Skell
+warp -3250,-60,6920 @0
+wait 300
+warp -3250,-60,6750 @0
+wait 420
+pos far
+step a2 Back at the beach, angle A
+warp -1225,-60,4640 @0
+wait 120
+warp -1235,-60,4468 @285
+turn @-75 -8
+wait 420
+pos a2

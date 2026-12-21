@@ -368,7 +368,7 @@ def cmd_measure(a):
             line['waterline'] = {'columns': len(d), 'median_px': float(np.median(d)),
                                  'median_abs_px': float(np.median(np.abs(d)))}
             worst = max(worst, abs(float(np.median(d))))
-        # rocks: the three largest patches of rock in the viewer's picture. Their outline is crisp there; in the
+        # rocks: the three largest patches of rock in the viewer's picture below its top edge. Their outline is crisp there; in the
         # game's picture the rock's texture, the sand's and the water's colours change with the light, so the
         # game's outline is taken as the strongest change of colour down each column near the viewer's top edge
         # (rock against water or sand behind it) and bottom edge (rock against the sand in front). The offset is the
@@ -379,6 +379,10 @@ def cmd_measure(a):
         for comp in sorted(comps, key=len, reverse=True):
             if len(comp) < a.min_rock_px:
                 break
+            if comp[:, 0].min() == 0:
+                # cut by the picture's top edge: overhead (an arch's underside, a tree's crown), where the patch's
+                # lower edge is often a prop meeting the terrain it belongs to, the same rock in the game's picture
+                continue
             edges = rock_edges(comp, grad, gimg, a.edge_window)
             if not edges:
                 continue
@@ -409,6 +413,11 @@ def cmd_measure(a):
     return 0 if ok else 1
 
 
+# The game's minimap in its pictures: the top right corner, as fractions of the width and height (its disc reaches
+# from about x 1630 to 1900 and y 15 to 285 at 1920x1080)
+MINIMAP = (0.155, 0.27)
+
+
 def column_gradient(img):
     """How much the colour changes into each row from the one above, per pixel (summed over red, green and blue)."""
     import numpy as np
@@ -437,6 +446,8 @@ def rock_edges(comp, grad, gimg, window):
             if lo < 1 or hi > h - 1:
                 continue
             if (lum[lo:hi, x] < 45).any():       # a character, the Skell or a shadow across the edge
+                continue
+            if x >= w - MINIMAP[0] * w and y < MINIMAP[1] * h:   # the game's minimap, over the picture
                 continue
             g = grad[lo:hi, x]
             if g.max() < 40:                     # no clear edge in the game's picture

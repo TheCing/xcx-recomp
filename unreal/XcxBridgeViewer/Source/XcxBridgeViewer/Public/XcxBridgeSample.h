@@ -39,6 +39,7 @@ namespace XcxBridge
 	constexpr uint32 XBR_FACING = 1u << 2;
 	constexpr uint32 XBR_CAMERA = 1u << 4;
 	constexpr uint32 XBR_VIEWPORT = 1u << 5;
+	constexpr uint32 XBR_CAM_REPEAT = 1u << 9;
 	constexpr uint32 XBE_SEEN = 1u << 0;       // the enemy's flags (XBR_OFF_ENEMY_FLAGS)
 	constexpr uint32 XBE_START = 1u << 1;
 	constexpr uint32 XBE_GONE = 1u << 2;

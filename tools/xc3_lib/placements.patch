@@ -1,0 +1,211 @@
+--- a/xc3_model/src/map/legacy.rs
++++ b/xc3_model/src/map/legacy.rs
+@@ -232,16 +232,89 @@
+         .map(|p| p.extract(&mut Cursor::new(wismda), compressed))
+         .collect::<Result<Vec<_>, _>>()?;
+ 
++    // xcx-recomp patch: also keep each group's links to placement chunks (the decompressed chunk's words 56 and 60:
++    // offset and count of 32-byte entries, the placement chunk's index at +0). The game places many props only
++    // through those chunks (322,643 placements of the world map); without them they are left out.
+     let prop_model_data: Vec<_> = msmd
+         .prop_models
+         .par_iter()
+         .filter_map(|m| {
+             if part_id.map(|i| m.map_part_id == i).unwrap_or(true) {
+-                Some(m.entry.extract(&mut Cursor::new(wismda), compressed))
++                Some((|| {
++                    let bytes = m.entry.decompress(&mut Cursor::new(wismda), compressed)?;
++                    let word = |o: usize| {
++                        bytes
++                            .get(o..o + 4)
++                            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
++                            .unwrap_or(0)
++                    };
++                    let (offset, count) = (word(56), word(60));
++                    let links: Vec<usize> = (0..count)
++                        .filter(|i| offset + 32 * i + 4 <= bytes.len())
++                        .map(|i| word(offset + 32 * i))
++                        .collect();
++                    let data: PropModelData<Spco> = binrw::BinRead::read_le(&mut Cursor::new(bytes))
++                        .map_err(DecompressStreamError::from)?;
++                    Ok::<_, DecompressStreamError>((data, links))
++                })())
+             } else {
+                 None
+             }
+         })
++        .collect::<Result<Vec<_>, _>>()?;
++
++    let models = prop_model_data
++        .par_iter()
++        .map(|(model_data, links)| {
++            // Remove layers of indirection from texture lookups.
++            let material_root_texture_indices: Vec<_> = model_data
++                .textures
++                .iter()
++                .map(|t| {
++                    texture_cache
++                        .lock()
++                        .unwrap()
++                        .insert(t, &model_data.low_texture_entry_indices)
++                })
++                .collect();
++
++            let placed: Vec<&PropPositions> =
++                links.iter().filter_map(|i| prop_positions.get(*i)).collect();
++            load_prop_model_group_legacy(
++                model_data,
++                &placed,
++                texture_indices,
++                &material_root_texture_indices,
++                shader_database,
++            )
++        })
++        .collect();
++
++    Ok(ModelGroup { models, buffers })
++}
++
++// TODO: come up with a better name
++#[tracing::instrument(skip_all)]
++pub fn props_group_legacy2(
++    msmd: &MsmdV11Legacy,
++    casmda: &[u8],
++    texture_indices: &[u16],
++    texture_cache: &Mutex<TextureCache>,
++    shader_database: Option<&ShaderDatabase>,
++) -> Result<ModelGroup, LoadMapError> {
++    let buffers = create_buffers_legacy2(&msmd.prop_vertex_data, casmda)?;
++
++    // TODO: does par_iter matter if this is never compressed?
++    let prop_positions: Vec<_> = msmd
++        .prop_positions
++        .par_iter()
++        .map(|p| p.extract_legacy(&mut Cursor::new(casmda)))
++        .collect::<Result<Vec<_>, _>>()?;
++
++    let prop_model_data: Vec<_> = msmd
++        .prop_models
++        .par_iter()
++        .map(|m| m.entry.extract_legacy(&mut Cursor::new(casmda)))
+         .collect::<Result<Vec<_>, _>>()?;
+ 
+     let models = prop_model_data
+@@ -259,58 +332,6 @@
+                 })
+                 .collect();
+ 
+-            load_prop_model_group_legacy(
+-                model_data,
+-                &prop_positions,
+-                texture_indices,
+-                &material_root_texture_indices,
+-                shader_database,
+-            )
+-        })
+-        .collect();
+-
+-    Ok(ModelGroup { models, buffers })
+-}
+-
+-// TODO: come up with a better name
+-#[tracing::instrument(skip_all)]
+-pub fn props_group_legacy2(
+-    msmd: &MsmdV11Legacy,
+-    casmda: &[u8],
+-    texture_indices: &[u16],
+-    texture_cache: &Mutex<TextureCache>,
+-    shader_database: Option<&ShaderDatabase>,
+-) -> Result<ModelGroup, LoadMapError> {
+-    let buffers = create_buffers_legacy2(&msmd.prop_vertex_data, casmda)?;
+-
+-    // TODO: does par_iter matter if this is never compressed?
+-    let prop_positions: Vec<_> = msmd
+-        .prop_positions
+-        .par_iter()
+-        .map(|p| p.extract_legacy(&mut Cursor::new(casmda)))
+-        .collect::<Result<Vec<_>, _>>()?;
+-
+-    let prop_model_data: Vec<_> = msmd
+-        .prop_models
+-        .par_iter()
+-        .map(|m| m.entry.extract_legacy(&mut Cursor::new(casmda)))
+-        .collect::<Result<Vec<_>, _>>()?;
+-
+-    let models = prop_model_data
+-        .par_iter()
+-        .map(|model_data| {
+-            // Remove layers of indirection from texture lookups.
+-            let material_root_texture_indices: Vec<_> = model_data
+-                .textures
+-                .iter()
+-                .map(|t| {
+-                    texture_cache
+-                        .lock()
+-                        .unwrap()
+-                        .insert(t, &model_data.low_texture_entry_indices)
+-                })
+-                .collect();
+-
+             load_prop_model_group_legacy2(
+                 model_data,
+                 &prop_positions,
+@@ -327,7 +348,7 @@
+ #[tracing::instrument(skip_all)]
+ fn load_prop_model_group_legacy(
+     model_data: &PropModelData<Spco>,
+-    prop_positions: &[PropPositions],
++    prop_positions: &[&PropPositions],
+     texture_indices: &[u16],
+     material_root_texture_indices: &[usize],
+     shader_database: Option<&ShaderDatabase>,
+@@ -359,7 +380,7 @@
+         &model_data.materials,
+         &model_data.model_vertex_data_indices,
+         Some(&model_data.shaders),
+-        prop_positions,
++        &prop_positions.iter().collect::<Vec<_>>(),
+         texture_indices,
+         material_root_texture_indices,
+         shader_database,
+@@ -372,7 +393,7 @@
+     materials: &xc3_lib::mxmd::legacy::Materials,
+     model_vertex_data_indices: &[u32],
+     shader: Option<&S>,
+-    _prop_positions: &[PropPositions],
++    prop_positions: &[&PropPositions],
+     texture_indices: &[u16],
+     material_root_texture_indices: &[usize],
+     shader_database: Option<&ShaderDatabase>,
+@@ -390,6 +411,10 @@
+         &lods.lods,
+         &lods.instances,
+     );
++    // xcx-recomp patch: and the placements of the chunks this group links to, whose instances index its LODs too
++    for p in prop_positions {
++        add_prop_instances_legacy(&mut model_instances, &lods.props, &lods.lods, &p.instances);
++    }
+ 
+     // TODO: Group by vertex data index?
+     // TODO: empty groups?
+@@ -441,14 +466,17 @@
+     instances: &[PropInstance],
+ ) {
+     // The indices only use the first 28 bits (0xFFFFFF).
++    // xcx-recomp patch: an index out of range is skipped rather than a panic
+     for instance in instances {
+-        let prop_lod = &prop_lods[instance.prop_lod_index as usize];
++        let Some(prop_lod) = prop_lods.get(instance.prop_lod_index as usize) else { continue };
+         let base_lod_index = (prop_lod.base_lod_index & 0xFFFFFFF) as usize;
+ 
+-        let model_lod = &model_lods[base_lod_index];
++        let Some(model_lod) = model_lods.get(base_lod_index) else { continue };
+         let model_index = (model_lod.model_index & 0xFFFFFF) as usize;
+ 
+-        model_instances[model_index].push(Mat4::from_cols_array_2d(&instance.transform));
++        if let Some(list) = model_instances.get_mut(model_index) {
++            list.push(Mat4::from_cols_array_2d(&instance.transform));
++        }
+     }
+ }
+ 

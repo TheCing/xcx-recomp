@@ -756,9 +756,9 @@ under its own interface.
 **How** ([XcxBackgroundOut.h](../unreal/XcxBridgeViewer/Source/XcxBridgeViewer/Public/XcxBackgroundOut.h)): each tick
 the viewer tells its render thread the frame stamp of the sample whose camera it is drawing (the sample's
 `XBR_OFF_FRAME`, the game's own counter). At each present of the window (Slate's `OnBackBufferReadyToPresent`) the
-back buffer is copied into one of four GPU readback buffers, without waiting. At a later present the newest finished
-copy is converted to RGBA bytes and written into the block with that stamp; older finished copies are dropped. The
-viewer writes only while it is live with a camera and the field loaded, so a stale or loading viewer, or one that
+back buffer is copied into a GPU readback buffer; the viewer waits for its own GPU to finish the copy, converts it to
+RGBA bytes and writes it into the block with that stamp ([The background's lag](#the-backgrounds-lag) has why and
+`-XcxToGameNoWait`, which does not wait). The viewer writes only while it is live with a camera and the field loaded, so a stale or loading viewer, or one that
 quits, gives the game its own picture back within the age limit. Its status text is off then (`-XcxText` keeps it),
 since it would be drawn under the game's interface. `tests/xcx_viewer_test.py` checks the writer's sizes and offsets
 against [xcx_bridge_bg.h](../runtime/xcx_bridge_bg.h).
@@ -788,9 +788,303 @@ menu):
 - The game's frame rate with the viewer writing to it: 53.1 to 54.9 fps over whole minutes, as in the runs without it
   (53.6 and 54.7).
 
-Not covered yet: the lag itself (the game could wait for, or ask for, the frame matching its camera instead of taking
-the newest), a viewer window of another size or aspect (the game stretches it), HDR, and the viewer drawing the
-game's world rather than markers; the shoreline sample (`-XcxSample`) draws one place of it.
+Not covered yet: a viewer window of another size or aspect (the game stretches it), HDR, and the viewer drawing the
+game's world rather than markers; the shoreline sample (`-XcxSample`) draws one place of it. The lag is in the next
+section.
+
+### The background's lag
+
+The runs above showed Unreal's picture about two game frames behind the game's own interface. The cause, and what
+now makes up for it:
+
+**Where the frames went** (the viewer's `-XcxToGameLog=<file.csv>` gives the game's frame at each stage of every
+picture; [xcx_background_lag.py](../tools/xcx_background_lag.py) `--stages` reads it):
+
+| Stage | Game frames after the camera's frame, median (p95) |
+| --- | --- |
+| The viewer's render thread takes the stamp | 1 (1) |
+| The back buffer is copied | 1 (2) |
+| The copy is written into the block, at the next present | 2 (3) |
+| The game draws it (its per-frame log, `XCX_BRIDGE_BACKGROUND_LOG`) | 2 (3), 2.3 on average |
+
+The first frame is inherent: the game publishes frame N's camera once it has drawn N, so it is at N + 1 before
+Unreal can start. The readback finished a present later only because the viewer did not wait for it.
+
+**What was tried, measured offline first** (`xcx_background_lag.py --simulate 1,2,3` replays the game's bridge
+recording as if each picture were shown 1 to 3 frames late, and scores every way of making up for it on the four
+landmarks; one run of the live plan, 1080p, median (p95), at two frames late):
+
+| | Turning in place | Running and turning |
+| --- | --- | --- |
+| The picture as drawn | 36 (59) px | 18 (107) px |
+| Turned by the camera's turn in the game (rotation-only warp, as VR timewarp) | 104 (165) px | 58 (135) px |
+| Warped through a plane at the leader's distance | 15 (45) px | 53 (92) px |
+| The viewer's camera moved ahead along its motion | 1.6 (16) px | 1.3 (16) px |
+
+The game's camera orbits the leader: when it turns it also swings around them, so the scene near the leader hardly
+moves on screen while the view direction does. A rotation-only warp moves everything by the full turn and makes it
+three times worse; it was built and run live once (108 px median error), then taken out. A plane at the leader's
+distance fixes the orbit while turning in place but not while the leader runs. Moving the camera ahead along its
+motion is right for orbit and travel alike, since it moves the whole camera, and it overshoots only where the motion
+changes within the frames it guesses across.
+
+**What the viewer does now** ([XcxViewerActor.cpp](../unreal/XcxBridgeViewer/Source/XcxBridgeViewer/Private/XcxViewerActor.cpp)
+`SetCamera`, [XcxBackgroundOut.h](../unreal/XcxBridgeViewer/Source/XcxBridgeViewer/Public/XcxBackgroundOut.h)):
+
+- It waits for its own readback in the present that made it and writes the picture then, a frame sooner. The game
+  still never waits: it draws whatever whole picture the block holds.
+- The game writes the stamp of each picture it draws and the frame it draws it in back into the block's header
+  (offsets 64 and 72, [xcx_bridge_bg.h](../runtime/xcx_bridge_bg.h)). The viewer averages how late its pictures are
+  shown over about a second and moves its camera that many frames further along the motion between the last two
+  cameras it received: the same turn and the same travel per frame. Not across a scene change, a gap of more than four
+  frames or a jump of more than 3 m a frame. Each picture says how far ahead it was drawn (slot offset 40), and the
+  game's report gives the average. `-XcxPredict=<frames>` sets the distance by hand (`0`: off).
+
+**Live, beside the game** (21 December 2026, the live plan as above, 1080p, screenshots every 0.2 s; the landmarks
+found in the game's screenshots against the game's own camera of that frame, so what the player saw):
+
+| | Shown late | Still | Turning | Running and turning |
+| --- | --- | --- | --- | --- |
+| Before (`-XcxPredict=0 -XcxToGameNoWait`) | 2.3 frames on average, 4 at most | 0.60 (0.70) px | 47 (95) px | 67 (130) px |
+| Now | 1.15 frames on average, 2 at most; moved 1.15 ahead | 0.55 (0.57) px | 2.3 (14) px | 7.8 (46) px |
+
+Median (p95), over 744 to 812 still landmarks and 34 to 84 moving ones a row. The rest of the error while running is
+the leader's uneven stride: the recording shows the camera moving 0.21 and 0.31 m on alternate frames, which a
+straight continuation of the last step cannot follow, and the picture is sometimes shown one frame later than the
+average it was aimed at. A screenshot named `f<N>` shows the picture of frame N − 1 as the background counts frames
+(its landmarks fall within 0.64 px of that picture's camera and nowhere near N's), and the tool reads it so.
+
+The game's frame rate is the same either way: in two runs of the plan without screenshots or recording, 57.9 and
+60.0 fps over its two minutes before, 58.3 and 60.0 after (the first minute includes the load; the screenshots of
+the runs above cost some 10 fps in both). At a steady 60 the pictures were shown 2.6 frames late before and 1.0 to 1.1
+after, 2 at most.
+
+Not done: an opt-in wait in the game for the picture of its own frame (the brief's last resort). With the picture
+1.15 frames late and moved ahead, what is left is a few pixels while turning; a wait would hold the game's present
+for a frame of Unreal's work and was not built. Not measured: the viewer's own frame rate while it waits for its
+readback (it is capped at 60 and kept up: no frame was left uncopied), and other camera motion than the plan's
+(the camera snapping behind the leader, cutscenes).
+
+```powershell
+python tools/xcx_background_lag.py --recording <run>\rec\<file>.xbr --frames <run>\frames.csv --viewer-log XcxViewer.log --stages stages.csv --shots <shots folder>
+python tools/xcx_background_lag.py --recording <run>\rec\<file>.xbr --viewer-log XcxViewer.log --simulate 1,2,3
+```
+
+## The game's world in the viewer
+
+Milestone 7: the viewer draws the game's own world (terrain, placed models, the sea and the sky) in place of markers
+and the one collision sample, converted from the user's game files. Everything converted stays in the host project's
+`GameData` folder on D: or under `build/`; only the tools and the plugin code are in the repository.
+
+**What the game's world map holds** (the xc3_gltf export of `map/ma9990.wismhd`, base levels of detail only, as
+xc3_model loads them: `map_models_group_legacy` and `props_group_legacy` in `xc3_model/src/map/legacy.rs`, with our
+patch for placement chunks below):
+
+| Part | In the export | Meshes | Placed |
+| --- | --- | --- | --- |
+| Terrain and fixed map models (`group0`) | world coordinates, one node per mesh | 18,764 | once each |
+| Props: rocks, trees, buildings (`group1`) | a node per placement, with its transform | 10,360 | 955,179 times (519,853 without the patch) |
+| The sea and the sky | the environment model, which xc3_model skips for XCX ([How the game draws the sea](#how-the-game-draws-the-sea)) | 2 + 11 | once |
+
+**Placement chunks.** The game places most props in two ways: a prop group's own instance list, and placement chunks,
+168 separate blocks of the map data (header words 27 and 28 of `ma9990.wismhd`, our `placement` table in
+[map-mods.md](map-mods.md)) holding 322,643 placements in all. A prop group lists the chunks it draws (words 14 and 15
+of its decompressed block: offset and count of 32-byte links, the chunk's index first), and a chunk's placements name
+that group's levels of detail as its own instances do. xc3_model reads the chunks (`prop_positions`) but never applies
+them (`load_prop_model_group_legacy_inner` takes them as an unused argument). At the beach every rock is placed this
+way: without them the export has sand and sea there and no rock within 300 m. Our patch,
+[tools/xc3_lib/placements.patch](../tools/xc3_lib/placements.patch) against xc3_lib 0cf41b7, keeps each group's links
+and adds the linked chunks' placements to its instances; it also skips an out-of-range index instead of panicking.
+Build xc3_gltf from a patched copy outside the repository:
+
+```
+git -C refs/xc3_lib archive HEAD | tar -x -C <dir>
+git apply <repo>/tools/xc3_lib/placements.patch         (in <dir>)
+cargo build --release -p xc3_gltf                       (in <dir>)
+xc3_gltf map/ma9990.wismhd -o <GameData>/export2/ma9990.gltf
+```
+
+The export takes 14 s and 3.5 GB (export2 beside the first export on D:).
+
+The terrain's meshes are tiles of one to two kilometres. A prop's mesh is drawn hundreds of times on average, so props
+must be drawn as instances. The export's bounds of a prop mesh are the whole vertex buffer's, not the mesh's: the
+converter measures each mesh's own vertices.
+
+**The pieces**, each tried on its own:
+
+1. **The beach area, loaded at run time.** [xcx_world.py](../tools/xcx_world.py) `area` cuts a radius around a point
+   out of the export: terrain triangles in it and the props placed in it, each prop mesh once with its placements, and
+   the materials with their base colour textures. It writes one area file (`.xwa`) in `GameData`. The viewer loads it
+   with `-XcxWorld=<file>`: a static mesh built at run time per mesh, one instanced component (HISM) per prop mesh with
+   its placements, and a material per game material from one base material made in code (base colour texture times
+   its factor, as xc3_gltf assigns it). `-XcxWorldFlat` draws it unlit in the milestone 4 colours instead (sand,
+   rock grey, sea), so `xcx_shoreline.py measure` measures it as it measured the collision. Test: the milestone 4
+   plan at the beach, two angles, three loads: waterline, rock edges and foot contact in pixels against the game's
+   frames, plus load time and the viewer's frame rate. **Done**, results below.
+2. **Streaming.** The world cut into square cells (about 500 m) once; the viewer keeps the cells around the camera the
+   bridge sample reports loaded and drops the far ones. Test: a run across several cells with load times, frame rate
+   and memory, and the measure at a second place. **Done**, results below.
+3. **The sky and closer materials.** The environment model's 11 sky meshes (clouds, sun, planet) at the camera, and
+   materials nearer the game's shaders: terrain layers blended as the game blends them (its names pair layers, such as
+   `ma02a_Cliff02_ma02a_Lawn01`), normal maps, alpha-tested foliage. Test: mean colour and edges against the game's
+   frames at the same places; the shader work is measured, not by eye.
+4. **A whole region, then the world.** Size and time on disk, load times, frame rate. The whole export is 3.3 GB of
+   glTF and textures; at this step the open question is whether the cells stay files loaded at run time or become
+   cooked Unreal assets (Nanite, compressed textures, World Partition). That choice is costly to undo once thousands of
+   assets are imported, so it is put to the user with the numbers from pieces 1 to 3.
+
+Characters, animation, lighting and the time of day are left for later.
+
+### Piece 1: an area loaded at run time
+
+```
+python tools/xcx_world.py area --gltf <GameData>/export2/ma9990.gltf --at=-1230,4500 --radius 300 --out <GameData>/world/beach300.xwa
+python tools/xcx_viewer.py run -XcxWorld=<GameData>/world/beach300.xwa -XcxWorldFlat -XcxSample=<GameData>/shoreline/beach.xsm ...
+python tools/xcx_viewer.py run -XcxWorld=<GameData>/world/beach2k.xwa -XcxSample=<GameData>/shoreline/beach_sea.xsm -XcxSea=<GameData>/sea ...
+```
+
+(`--at=` with the equals sign: the value starts with a minus.) With a world loaded, the sample gives only its sea: its
+ground and rock parts are left out, so the world's drawn terrain and rocks take their place. The format of the area
+file is in the docstring of [xcx_world.py](../tools/xcx_world.py); the viewer's loader is
+[XcxWorld.cpp](../unreal/XcxBridgeViewer/Source/XcxBridgeViewer/Private/XcxWorld.cpp) `XcxWorld::Load`. Two things
+in it were found by running it:
+
+- Triangles keep glTF's corner order. The change into Unreal's space is a mirror, which turns glTF's counter-clockwise
+  front faces into the clockwise ones Unreal draws; with the corners swapped the ground was culled and only the sea
+  showed.
+- The base material sets its instanced-mesh usage with `UMaterial::SetUsageByFlag`. `SetMaterialUsage` refuses
+  outside the editor proper (the viewer runs as `UnrealEditor -game`), and the props then drew in the engine's default
+  grey material.
+
+**Results** (the milestone 4 shoreline plan, [xcx_shoreline.txt](../tools/input/plans/xcx_shoreline.txt), the game
+and the viewer live side by side, 1920x1080):
+
+| | 300 m, flat | 2 km, textured |
+| --- | --- | --- |
+| Area file | 0.1 MB, cut in 9 s | 15.6 MB, cut in 9 s |
+| Meshes, placements, triangles | 13, 108, 1,617 | 2,014, 85,836, 275,935 |
+| Materials, textures | 8, flat | 448, 95 (2,720 PNG files in the export) |
+| Built at start | 0.01 s | 2.3 to 2.9 s |
+| Viewer frame time, median | 16.7 ms | 16.7 ms (p99 133 ms, while the viewer takes its screenshots) |
+
+The 300 m area measured with `xcx_shoreline.py measure` against the game's frames, 8 views over three loads:
+
+| | Waterline | Rock bottoms | Rock tops | Feet |
+| --- | --- | --- | --- | --- |
+| Drawn world (this piece) | 0 px in every view (246 to 1,141 columns) | 0 to 1 px, one −3 | −1.5 to +3, one +7 | 4 mm below, 1.0 to 1.1 px |
+| Collision (milestone 4) | 0 px | −1 to +3 px | up to +7 px | the same |
+
+The one failure of the check, a rock bottom off by 7.5 px in one view, is the player's Skell: the map jump set it down
+in front of that rock in the game's frame (the gotcha the plan's short warp avoids elsewhere), and the measure
+compared the Skell's edge with the rock's. Rock tops are mostly within 3 px now, where the collision's hulls stood
+up to 7 px above the drawn rocks; the one +7 is a rock cut by the picture's edge (28 columns).
+
+The textured run has the terrain's base textures, the rocks', and the cliffs' as xc3_gltf assigns them. Not yet as
+the game: foliage is drawn opaque (its alpha is not cut out, so bushes are solid blocks), terrain layers are not
+blended (each triangle shows one layer's texture), there is no sky (black) and no lighting (unlit). Those are piece 3.
+
+The slow frames at the 99th percentile are the viewer's own screenshots, not the game's loads. In the three textured
+runs, 226 of the 230 viewer frames over 33 ms fall on a frame where `-XcxShots` read the picture back. The game's
+interval between published frames is as long at those moments: the readback holds the GPU the two programs share.
+Piece 2's frame-rate run, without screenshots, confirms it.
+
+### Piece 2: streaming in cells
+
+```
+python tools/xcx_world.py cells --gltf <GameData>/export2/ma9990.gltf --out <GameData>/world/cells
+python tools/xcx_viewer.py run -XcxWorldCells=<GameData>/world/cells [-XcxWorldRadius=1500] [-XcxWorldBudget=4]
+    [-XcxWorldLog=<file.csv>] [-XcxWorldFlat] -XcxSample=... ...
+```
+
+`cells` cuts the whole map once into square cells of 500 m. Each terrain or batch triangle goes to the cell under its
+centre and each placed prop to the cell under its origin. A prop mesh is stored once for every cell that places it.
+The world folder holds three files: `world.xww` (materials, prop mesh table, cell table), `props.bin` and `cells.bin`.
+Their format is in the docstring of [xcx_world.py](../tools/xcx_world.py).
+
+The viewer's streamer is [XcxWorld.cpp](../unreal/XcxBridgeViewer/Source/XcxBridgeViewer/Private/XcxWorld.cpp)
+`XcxWorld::FStream`. Each tick it takes the camera's position from the bridge and works on the game thread within a
+budget:
+
+- It asks for the cells within the radius (1.5 km), nearest first, up to eight at once.
+- A pool thread reads a cell's meshes and placements, and the prop meshes and textures no earlier cell claimed.
+- The game thread builds what was read, in steps: a texture, a prop mesh, a cell's mesh, and then one instanced
+  component per prop mesh. It builds the nearest cells first.
+- A cell past the radius plus one cell is dropped, the farthest first and one a tick. Prop meshes and textures stay
+  for the cells that come later.
+
+Four things in it were found by running it:
+
+| Found | Change |
+| --- | --- |
+| A cell's terrain built as one mesh (up to 8 MB) held a frame for 85 ms | `cells` cuts a cell's terrain and batches into meshes of at most 4,096 triangles (about 10 ms each) |
+| Placing all of a cell's props in one step took up to 60 ms | one instanced component a step |
+| After a map jump about thirty cells are dropped at once: up to 111 ms in one tick | one drop a tick, the farthest first |
+| Cells came in the order they were read: the view at the arrival point waited for cells far away, 3.3 s at the median | the nearest built first; while a cell within 300 m is not drawn yet, the budget is 30 ms instead of 4 |
+
+The whole map cuts into 566 cells in 18 s: 474 MB, the largest cell 8.1 MB, 5,671,296 terrain and batch triangles,
+11,398 prop meshes placed 945,248 times, 9,261 materials.
+
+**Results.** The plan [xcx_world_cells.txt](../tools/input/plans/xcx_world_cells.txt) visits these places:
+
+1. the beach;
+2. 2 km south along the coast, in warps of about 500 m;
+3. a second shoreline 1 km north of the beach, from two angles;
+4. a map jump of 2.4 km north-west;
+5. back to the beach.
+
+The game and the viewer ran live side by side at 1920x1080.
+
+The cell log of the flat run with screenshots:
+
+| | |
+| --- | --- |
+| Cells loaded, dropped, most at once | 146, 104, 52 |
+| Prop meshes built | 5,739 |
+| Time from a cell being asked for to being drawn | 0.7 s at the median, 3.7 s at the 90th percentile, 8.0 s at most (after the 2.4 km jump) |
+| Build tick (budget 4 ms) | 4.6 ms at the median, 30 ms at the 99th percentile, 36.5 ms at most |
+| Slowest step | a prop mesh 20 ms, a cell's mesh 11 ms, a component 2 ms, a drop 35 ms (1.4 ms at the median) |
+| Memory in use | 1.9 GB before the first cell, 3.9 GB at most |
+
+The textured run, without screenshots, measures frame rate and memory:
+
+| | |
+| --- | --- |
+| Textures made | 363 |
+| Time from asked to drawn | 0.6 s at the median, 3.9 s at the 90th percentile, 8.3 s at most |
+| Build tick | 4.5 ms at the median, 31 ms at the 99th percentile, 42 ms at most |
+| Viewer frame time | 16.7 ms at the median, 21.8 ms at the 99th percentile; 20 of 5,795 frames over 33 ms, 4 over 50 ms |
+| Memory in use | 1.9 GB before the first cell, 4.6 GB at most |
+
+The two longest frames, 88 and 108 ms, fall while the game is loading after a map jump. The game publishes frame 0
+then, and its own interval between frames is as long. Without screenshots the 99th percentile is 21.8 ms, against
+133 ms in piece 1's textured runs, which took them.
+
+The shoreline measure at the beach and at the second shoreline, flat colours:
+
+| View | Waterline | Rock bottoms | Rock tops | Feet |
+| --- | --- | --- | --- | --- |
+| The beach, arriving | 0 px (1,393 columns) | 0, 0, 0 px | +1, +1.5 | 4 mm below, 1.0 px |
+| Second shoreline, north-east | −1 px (609 columns) | 0, −3, −3 px | 0, +5, −8.5 | 1.0 px |
+| Second shoreline, south-east | none found: surf over the foreground | 0, 0, −1 px | +2, −1, +4.5 | 1.0 px |
+| The beach, back again | −1 px (1,389 columns) | +1, 0, 0 px | +1, +4, −4 | 1.0 px |
+
+In the north-east view, the two −3 px bottoms are a cliff on the far shore (93 columns) and a small rock standing in
+the water (10 columns), whose foot is under the game's translucent sea. On the warps south along the coast the view
+is a cliff face, with nothing to measure. In the far view after the jump, the party's Skells stand in front of the
+camera in the game's frame, so that view is not measured. The check's overall result, 6 px, comes from that view.
+
+The measure was changed twice to read these pictures:
+
+- A patch of rock cut by the picture's top edge is skipped. It is overhead, such as the arch's underside or a tree's
+  crown, where the patch's lower edge is a prop meeting the terrain it belongs to. In the game's picture it is the
+  same rock, with no edge there.
+- Columns under the game's minimap are skipped.
+
+The waits after the long map jumps went from 2 s to 5 s. With 2 s the plan's short warp came before the game set the
+Skell down, so the Skell stood in front of the view.
+
+What is still missing: the rocks of the far views pop in as their cells arrive. Nothing stands in for a cell that is
+not drawn yet, such as a coarse level of detail for the whole map. That belongs with piece 4's choice of format.
 
 ## Milestones and independent tests
 
