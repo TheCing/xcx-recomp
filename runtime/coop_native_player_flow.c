@@ -1651,21 +1651,24 @@ int xcx_native_player_flow_dispatch_roster(const void *bytes,size_t size,void *o
     atomic_flag_clear_explicit(&lock,memory_order_release);return result;
 }
 const char *xcx_native_player_flow_refusal(void){return flow.refusal;}
-/* Where the other player is, for this game's own enemies (coop_native_guest_enemies.c): its Skell's place while it
-   reports riding (coop_native_skell.c xcx_native_skell_teammate_place), else its character's actor while that is
-   still the bound remote player, else the position the party list keeps for the slot it holds here (entry +0xd50,
-   the one the minimap's arrow for it follows, coop_map_markers.c). 0 while none is known. */
+/* Where the other player is, for this game's own enemies (coop_native_guest_enemies.c): the position the party list
+   keeps for the slot it holds here (entry +0xd50, the one the minimap's arrow for it follows, coop_map_markers.c),
+   else its Skell's place while it reports riding (coop_native_skell.c xcx_native_skell_teammate_place), else its
+   character's actor while that is still the bound remote player. 0 while none is known. The party list comes
+   first: after this game's own fast travel the other Skell object's position was found to hold a place next to
+   this player (a pair run: 450 m from the guest's placements while the host stood 3.4 km away). */
 static int finite3(const float xyz[3]){return isfinite(xyz[0]) && isfinite(xyz[1]) && isfinite(xyz[2]) && (xyz[0]!=0.0f || xyz[2]!=0.0f);}
 int xcx_native_player_flow_teammate_place(float xyz[3]){
     if(!xyz || !flow.enabled)return 0;
+    uint64_t holder=0,owner=0;uint8_t present=0;
+    if(remote_slot && remote_slot<=3 && rd(MAIN(0x1d55158),&holder,8) && rd(holder,&owner,8) && owner) {
+        uint64_t entry=owner+0x1d240+(uint64_t)remote_slot*0xdd0;   /* the party list (coop_map_markers.c party_entry) */
+        if(rd(entry+0xdb6,&present,1) && present && rd(entry+0xd50,xyz,12) && finite3(xyz))return 1;
+    }
     int where=xcx_native_skell_teammate_place(xyz);
     if(where==2 && finite3(xyz))return 1;
-    if(where==1 && flow.ready && flow.remote_handle && resolve(flow.remote_handle)==flow.remote_actor &&
-       rd(flow.remote_actor+0x50,xyz,12) && finite3(xyz))return 1;
-    uint64_t holder=0,owner=0;uint8_t present=0;
-    if(!remote_slot || remote_slot>3 || !rd(MAIN(0x1d55158),&holder,8) || !rd(holder,&owner,8) || !owner)return 0;
-    uint64_t entry=owner+0x1d240+(uint64_t)remote_slot*0xdd0;   /* the party list (coop_map_markers.c party_entry) */
-    return rd(entry+0xdb6,&present,1) && present && rd(entry+0xd50,xyz,12) && finite3(xyz);
+    return where==1 && flow.ready && flow.remote_handle && resolve(flow.remote_handle)==flow.remote_actor &&
+       rd(flow.remote_actor+0x50,xyz,12) && finite3(xyz);
 }
 int xcx_native_player_flow_remote_hp(int32_t *hp){
     /* Read only: the remote player's current HP from its native battle class. */

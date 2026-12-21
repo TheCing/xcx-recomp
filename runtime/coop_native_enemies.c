@@ -1980,7 +1980,8 @@ static int close_natural(Cpu *c) {
 }
 void xcx_native_enemies_register(void) {
     const char *mode=cfg_get("XCX_NATIVE_ENEMIES");enemy.enabled=mode && !strcmp(mode,"spawn");
-    for(unsigned s=0;s<XCX_NATIVE_ENEMY_SLOTS;s++)enemies[s].enabled=s<xcx_native_enemy_slots()?enemy.enabled:0;
+    /* the guest's slots (coop_native_enemy_spec.h xcx_native_enemy_slot_guests) hold copies, made by coop_native_enemy_receive.c */
+    for(unsigned s=0;s<XCX_NATIVE_ENEMY_SLOTS;s++)enemies[s].enabled=s<xcx_native_enemy_slots() && !xcx_native_enemy_slot_guests(s)?enemy.enabled:0;
     if(enemy.enabled)rt_log("native enemy: isolated host spawn experiment enabled; shared damage remains disabled");
     const char *admission=cfg_get("XCX_NATIVE_ADMISSION");
     if(enemy.enabled)xcx_native_enemy_packet_relaxed_parts(admission && (!strcmp(admission,"relaxed")||!strcmp(admission,"passthrough")));

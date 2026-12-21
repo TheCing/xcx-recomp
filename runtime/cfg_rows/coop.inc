@@ -19,6 +19,7 @@ CFG_KEY("NATIVE_ADMISSION")
 CFG_KEY("NATIVE_PLAYERS")
 CFG_KEY("NATIVE_ENEMIES")
 CFG_KEY("NATIVE_NATURAL_ENEMIES")
+CFG_KEY("TEST_GUEST_NEAR_M")   // coop_native_guest_enemies.c: TEST AID, the retirement distance of the guest's own enemies
 CFG_KEY("TEST_GUEST_SHARE")   // coop_native_guest_enemies.c: TEST AID, a few far guest placements go down the network-enemy path
 CFG_KEY("NATIVE_GUEST_ENEMIES")   // coop_native_guest_enemies.c: off = the guest turns every placement away in a session
 CFG_KEY("NATIVE_ENEMY_DATA")

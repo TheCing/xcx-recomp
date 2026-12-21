@@ -46,6 +46,12 @@ static struct ReceiveSlot {
 static atomic_flag busy=ATOMIC_FLAG_INIT;
 static _Atomic(const char *) prepare_failure="enemy guest not initialized";
 static int pointer(uint64_t p){return p>=0x10000 && p<RT_ADDRESS_LIMIT-0x10000 && !(p&7);}
+/* Which game this is (1 host, 2 guest; 0 receives nothing). The guest copies the host's enemies; with
+   native_guest_enemies = share the host also copies the guest's own, in the guest's slots
+   (coop_native_enemy_spec.h xcx_native_enemy_slot_guests). other_peer() is whose enemies are copied here: their ids
+   carry it in the top 16 bits and their objects at +0x28. */
+static unsigned local_role;
+static unsigned other_peer(void){return local_role==1?2u:1u;}
 static int rd(uint64_t p,void *out,size_t n){return p>=0x10000 && p<RT_ADDRESS_LIMIT && n<=RT_ADDRESS_LIMIT-p && plat_mem_read(p,out,n);}
 static uint64_t field(uint64_t p,unsigned off){uint64_t v=0;if(pointer(p))(void)rd(p+off,&v,8);return v;}
 static uint32_t word(uint64_t p,unsigned off){uint32_t v=0;if(pointer(p))(void)rd(p+off,&v,4);return v;}
@@ -142,7 +148,7 @@ static const char *owner_refusal(Cpu *c){
     if(field(receive.controller,0x18)!=receive.session)return "enemy guest controller session";
     if(field(receive.session,0x78)!=receive.manager)return "enemy guest session manager";
     if(field(receive.manager,0)!=MAIN(0x1ca1e68))return "enemy guest manager type";
-    if(field(receive.manager,0x38)!=2)return "enemy guest manager role";
+    if(field(receive.manager,0x38)!=local_role)return "enemy guest manager role";
     if(field(receive.controller,0x10f0)!=receive.interface)return "enemy guest interface changed";
     if(field(receive.controller,0x10f8)!=receive.interface_control)return "enemy guest interface control changed";
     if(field(receive.interface,0)!=MAIN(0x1c55fe8))return "enemy guest interface type";
@@ -188,11 +194,12 @@ static const char *world_refusal_uncached(Cpu *c){
         if(adopted<8){adopted++;rt_log("native remote enemy: area changed with the same master %08x and map; adopted (slot %u)",h,xcx_native_enemy_slot());}
         receive.area=area;
     }
-    if(!byte_is(receive.controller,0x10e9,0))return "enemy guest controller +10e9 not 0";
-    if(!byte_is(receive.interface,0x21,0))return "enemy guest interface +21 not 0";
+    if(local_role==2&&!byte_is(receive.controller,0x10e9,0))return "enemy guest controller +10e9 not 0";
+    if(local_role==2&&!byte_is(receive.interface,0x21,0))return "enemy guest interface +21 not 0";
     /* Original guest join45d3f4 emits event24;445d98 clears +20. Host
        completion event21 sets it instead. Keep the guest's native role. */
-    if(!byte_is(receive.interface,0x20,0))return "enemy guest interface +20 not 0";
+    /* the host keeps it 1 (its completion event21); the copies on the host follow that */
+    if(!byte_is(receive.interface,0x20,local_role==1))return "enemy guest interface +20 not the role's";
     return NULL;
 }
 /* Step 3 (16 slots): the same verification for the same inputs within the
@@ -223,7 +230,7 @@ static unsigned part_count(void){int n=xcx_native_enemy_spec_parts();return n>=0
    constructor state. */
 static int native_receive(void){return xcx_native_passthrough();}
 static int active_values(uint64_t object){
-    if(native_receive())return field(object,0x58)==1&&byte_is(object,0x260,1);
+    if(native_receive())return field(object,0x58)==other_peer()&&byte_is(object,0x260,1);   /* owner key: whose enemy it is */
     uint64_t parts_count;uint8_t hp_present;
     uint32_t hp;
     int32_t part_hp[XCX_NATIVE_ENEMY_PARTS_MAX],state;
@@ -256,14 +263,14 @@ static int object_owned(uint64_t object,uint64_t control,uint64_t id){
     if(native_receive())return pointer(control)&&object==control+0x20&&field(control,0)==MAIN(0x1c56aa8)&&
         rd(control+8,&strong,8)&&strong<=0x100000&&field(object,0)==MAIN(0x1c557f8)&&
         field(object,8)==object&&field(object,0x10)==control&&field(object,0x18)==receive.manager+0x28&&
-        field(object,0x20)==id&&id&&(id>>48)==1&&field(object,0x28)==1&&byte_is(object,0x30,0)&&
+        field(object,0x20)==id&&id&&(id>>48)==other_peer()&&field(object,0x28)==other_peer()&&byte_is(object,0x30,0)&&
         pointer(record_control)&&record==record_control+0x20&&field(record,0)==id&&
         rd(record_control+8,&record_strong,8)&&record_strong<=0x100000&&half_is(record,8,4)&&
         rd(record+0xc,&removed,1)&&!(removed&2);
     return pointer(control)&&object==control+0x20&&field(control,0)==MAIN(0x1c56aa8)&&
         rd(control+8,&strong,8)&&strong<=0x100000&&field(object,0)==MAIN(0x1c557f8)&&
         field(object,8)==object&&field(object,0x10)==control&&field(object,0x18)==receive.manager+0x28&&
-        field(object,0x20)==id&&id&&(id>>48)==1&&field(object,0x28)==1&&byte_is(object,0x30,0)&&
+        field(object,0x20)==id&&id&&(id>>48)==other_peer()&&field(object,0x28)==other_peer()&&byte_is(object,0x30,0)&&
         rd(object+0x48,&ready,1)&&ready<=1&&pointer(record_control)&&record==record_control+0x20&&
         field(record,0)==id&&rd(record_control+8,&record_strong,8)&&record_strong<=0x100000&&
         half_is(record,8,4)&&half_is(MAIN(0x1d869cc),0,4)&&rd(record+0xc,&removed,1)&&!(removed&2)&&
@@ -397,7 +404,7 @@ unsigned xcx_native_enemy_receive_natural_dead_ids(uint64_t *ids,unsigned capaci
    natural enemy this guest received (bound to a natural slot) or one whose
    death it followed. */
 int xcx_native_enemy_receive_natural_removal(uint64_t id){
-    if(!id || (id>>48)!=1)return 0;
+    if(!id || (id>>48)!=other_peer())return 0;
     for(unsigned i=0;i<remote_dead_count;i++)if(remote_dead_ids[i]==id)return 1;
     for(unsigned s=1;s<xcx_native_enemy_slots();s++)if(receives[s].enabled&&receives[s].id==id){
         unsigned previous=xcx_native_enemy_slot_select(s);int natural=xcx_native_enemy_slot_natural();
@@ -447,7 +454,7 @@ static const char *prepare_refusal(uint64_t id){
     if(receive.closing)return "enemy guest closing";
     if(receive.fault)return "enemy guest quarantined";
     if(receive.retired)return "enemy guest retired";
-    if(!id||(id>>48)!=1)return "enemy guest host ID";
+    if(!id||(id>>48)!=other_peer())return "enemy guest host ID";
     if(receive.id&&receive.id!=id){
         if(!relaxed_receive())return "enemy guest ID changed";
         if(guest_retired(id))return "enemy guest retired host identity";
@@ -514,11 +521,18 @@ int xcx_native_enemy_receive_combat_binding(Cpu *c,XcxNativeEnemyCombatBinding *
     return 1;
 }
 void xcx_native_enemy_receive_register(void){
-    const char *mode=cfg_get("XCX_NATIVE_ENEMIES");receive.enabled=mode&&!strcmp(mode,"receive");
+    const char *mode=cfg_get("XCX_NATIVE_ENEMIES");
+    local_role=mode&&!strcmp(mode,"receive")?2u:mode&&!strcmp(mode,"spawn")&&xcx_native_guest_enemies_shared()?1u:0u;
+    receive.enabled=local_role!=0;
     const char *combat=cfg_get("XCX_NATIVE_COMBAT");receive.combat=combat&&!strcmp(combat,"living");
+    unsigned combat_on=receive.combat;   /* receive is the current slot, which the loop rewrites */
     for(unsigned s=0;s<XCX_NATIVE_ENEMY_SLOTS;s++){
-        receives[s].enabled=s<xcx_native_enemy_slots()?receive.enabled:0;receives[s].combat=receive.combat;
+        /* the guest copies into the host's slots, the host into the guest's */
+        int theirs=local_role==1?xcx_native_enemy_slot_guests(s):!xcx_native_enemy_slot_guests(s);
+        receives[s].enabled=s<xcx_native_enemy_slots()&&theirs&&local_role;receives[s].combat=combat_on;
     }
+    if(local_role==1)rt_log("native remote enemy: the host copies the guest's own shared enemies into slots %u to %u",
+        (unsigned)XCX_NATIVE_GUEST_SLOT_FIRST,(unsigned)XCX_NATIVE_ENEMY_SLOTS-1);
     if(receive.enabled)rt_log("native remote enemy: isolated host-owned enemy receiver enabled; living HP %s",receive.combat?"enabled":"disabled");
     if(receive.enabled)xcx_native_enemy_packet_relaxed_parts(relaxed_receive());
 }
@@ -1026,7 +1040,7 @@ void xcx_native_enemy_receive_release_kept(Cpu *c){
         released,kept,kept-released);
 }
 static int controller_one(Cpu *c,uint64_t controller,unsigned role,int ready,int closing){
-    if(!receive.enabled||role!=2||receive.retired)return 1;
+    if(!receive.enabled||role!=local_role||receive.retired)return 1;
     if(atomic_flag_test_and_set_explicit(&busy,memory_order_acquire))return 0;
     int quiet=0;if(closing)receive.closing=1;
     if(receive.closing){quiet=close_copy(c);goto done;}
@@ -1046,12 +1060,19 @@ static int controller_one(Cpu *c,uint64_t controller,unsigned role,int ready,int
     }
     if(receive.fault)goto done;
     if(!receive.initialized){
+        const char *before=receive.init_refusal;
         receive.init_refusal=initialize_refusal(c,controller,ready);
+        if(local_role==1&&receive.init_refusal&&receive.init_refusal!=before){
+            static unsigned notes;
+            if(notes<24){notes++;rt_log("native remote enemy: host slot %u for the guest's enemies not ready: %s",xcx_native_enemy_slot(),receive.init_refusal);}
+        }
         if(receive.init_refusal)goto done;
         receive.initialized=1;
     }
     if(controller!=receive.controller||!world(c)){
         if(relaxed_receive_rebind(c,controller))goto done;
+        {static unsigned reasons;const char *why=controller!=receive.controller?"another controller":world_refusal(c);
+         if(!receive.fault&&reasons<24){reasons++;rt_log("native remote enemy: slot %u world check failed: %s",xcx_native_enemy_slot(),why?why:"(passed again)");}}
         receive.world_lost=1;fail("controller world/session");goto done;
     }
     if(!receive.closing&&receive.attempted&&remote_dying()){
@@ -1199,7 +1220,7 @@ static atomic_flag battle_start_busy=ATOMIC_FLAG_INIT;   /* the table is written
 static void battle_start_lock(void){while(atomic_flag_test_and_set_explicit(&battle_start_busy,memory_order_acquire)){}}
 static void battle_start_unlock(void){atomic_flag_clear_explicit(&battle_start_busy,memory_order_release);}
 void xcx_native_enemy_receive_battle_start(uint64_t id,uint16_t movement,uint64_t parameter){
-    if(!id || (id>>48)!=1)return;
+    if(!id || (id>>48)!=other_peer())return;
     battle_start_lock();
     unsigned at=BATTLE_START_PENDING;
     for(unsigned i=0;i<BATTLE_START_PENDING;i++)if(battle_start[i].id==id)at=i;
@@ -1385,7 +1406,7 @@ static int slot_holding(uint64_t id){
 /* 1 taken, 0 not now (try again), -1 never (not a host enemy object, or one this guest already followed to its end). */
 static int claim_native(Cpu *c,uint64_t object,uint64_t id){
     uint64_t control=field(object,0x10);
-    if(!id||(id>>48)!=1||field(object,0x20)!=id||field(object,0)!=MAIN(0x1c557f8))return -1;
+    if(!id||(id>>48)!=other_peer()||field(object,0x20)!=id||field(object,0)!=MAIN(0x1c557f8))return -1;
     if(xcx_native_enemy_receive_natural_dead_id(id)||guest_retired(id))return -1;
     uint16_t data=0;uint8_t level=0;uint32_t scale=0;
     if(!rd(object+0x21a,&data,2)||!rd(object+0x21e,&level,1)||!rd(object+0x180,&scale,4)||
@@ -1447,7 +1468,7 @@ static void read_native(uint64_t object){
 }
 static int post_read_native(Cpu *c){
     uint64_t object=c->x[0],id=field(object,0x20);
-    if(c->x[30]!=MAIN(0x3b00d8)||!id||(id>>48)!=1)return 0;
+    if(c->x[30]!=MAIN(0x3b00d8)||!id||(id>>48)!=other_peer())return 0;
     int s=slot_holding(id);
     if(s<0){
         int r=claim_native(c,object,id);
@@ -1626,7 +1647,7 @@ int xcx_native_enemy_receive_controller(Cpu *c,uint64_t controller,unsigned role
         if(!controller_one(c,controller,role,ready,closing))quiet=0;
         xcx_native_enemy_slot_select(previous);
     }
-    if(role==2&&native_receive()&&c&&c==kern_cpu()&&!closing)claim_unclaimed(c);
+    if(local_role&&role==local_role&&native_receive()&&c&&c==kern_cpu()&&!closing)claim_unclaimed(c);
     if(role==2)copies_near();
     if(role==2&&c&&c==kern_cpu()&&!closing)xcx_native_guest_enemies_tick(c,controller,xcx_native_enemies_guest_in_session());
     return quiet;

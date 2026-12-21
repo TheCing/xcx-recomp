@@ -17,14 +17,20 @@
    - Where the host is: coop_native_player_flow.c xcx_native_player_flow_teammate_place (its Skell while it rides).
      While that is unknown nothing changes: placements are turned away and no enemy is retired.
 
-   XCX_NATIVE_GUEST_ENEMIES = off turns all of this off (the guest turns every placement away, as before). */
+   XCX_NATIVE_GUEST_ENEMIES = off turns all of this off (the guest turns every placement away, as before).
+   XCX_NATIVE_GUEST_ENEMIES = share (in both games) makes up to 16 of them (the slots 48 to 63) network enemies the host copies: the
+   spawn runs with the session controller's byte +0x10e8 set for the one call (main+0x384c60 makes network enemies
+   only where it is set, on the game that created the session) and publish_shared runs each one's update so its
+   values reach the host. The host copies them into slots 48 to 63 (coop_native_enemy_spec.h). */
 #include "coop_native_guest_enemies.h"
 #include "coop_native_player_flow.h"
+#include "coop_native_enemy_spec.h"
 #include "cfg.h"
 #include "host.h"
 #include "layout.h"
 #include "platform/platform.h"
 #include <math.h>
+#include <stdlib.h>
 #include <stdatomic.h>
 #include <string.h>
 
@@ -63,6 +69,33 @@ static void call1(Cpu *c,uint64_t fn,uint64_t a0) {
 #endif
 }
 
+/* The local enemies this guest placed in the session: placement thread (created) and controller tick (tick) both
+   write, under `busy`. */
+static struct { uint64_t actor; uint32_t handle; uint8_t shared; } locals[LOCALS];   /* shared: a network enemy */
+static unsigned local_count;
+static atomic_flag busy=ATOMIC_FLAG_INIT;
+static unsigned placed,turned,retired,reports;
+static uint64_t tick_ms;
+static unsigned shared_made;
+/* Records an enemy of this guest's for the retirement near the host. */
+static void remember(uint64_t actor,int shared) {
+    if(atomic_flag_test_and_set_explicit(&busy,memory_order_acquire))return;
+    unsigned at=local_count;
+    for(unsigned i=0;i<local_count;i++)if(!locals[i].actor || resolve(locals[i].handle)!=locals[i].actor){at=i;break;}
+    if(at<LOCALS) {
+        locals[at].actor=actor;locals[at].handle=word(actor,0x130);locals[at].shared=(uint8_t)shared;
+        if(at==local_count)local_count++;
+    }
+    atomic_flag_clear_explicit(&busy,memory_order_release);
+}
+/* This guest's network enemies alive now: at most the guest's slots on the host take copies
+   (coop_native_enemy_spec.h XCX_NATIVE_GUEST_SLOT_FIRST). Read without the lock: a count, a frame late at worst. */
+static unsigned shared_live(void) {
+    unsigned n=0;
+    for(unsigned i=0;i<local_count;i++)if(locals[i].shared && locals[i].actor && resolve(locals[i].handle)==locals[i].actor)n++;
+    return n;
+}
+
 /* TEST AID (XCX_TEST_GUEST_SHARE=1): the first SHARE_TESTS far placements go down the game's network-enemy path
    (the spawn hook's x6 = 1, as the host shares its own), to learn whether the guest's game makes a network enemy of
    its own and whether the host's game reads it. Only logs what happens; nothing else uses those enemies. */
@@ -77,22 +110,23 @@ static int share_test(void) {
 static void object_report(const char *where,uint64_t object) {
     uint64_t id=field(object,0x20);uint8_t local=0,state=0;
     (void)rd(object+0x30,&local,1);(void)rd(object+0x48,&state,1);
-    rt_log("native guest enemies: TEST AID %s: object %llx class main+0x%llx id %llx (namespace %u) peer %llu local %u state %u",
+    rt_log("native guest enemies: %s: object %llx class main+0x%llx id %llx (namespace %u) peer %llu local %u state %u",
         where,(unsigned long long)object,(unsigned long long)(field(object,0)>=MOD_MAIN_BASE?field(object,0)-MOD_MAIN_BASE:0),
         (unsigned long long)id,(unsigned)(id>>48),(unsigned long long)field(object,0x28),(unsigned)local,(unsigned)state);
 }
 void xcx_native_guest_enemies_spawn_returned(Cpu *c) {
     if(!share_controller)return;
     *(volatile uint8_t *)(uintptr_t)(share_controller+0x10e8)=0;share_controller=0;
-    uint64_t actor=c?c->x[0]:0;
-    rt_log("native guest enemies: TEST AID the shared spawn returned actor %llx (object %llx)",
-        (unsigned long long)actor,(unsigned long long)field(actor,0x1c8));
-    if(pointer(field(actor,0x1c8)))object_report("the guest's network enemy made",field(actor,0x1c8));
+    uint64_t actor=c?c->x[0]:0,object=field(actor,0x1c8);
+    if(pointer(actor) && pointer(object)) {
+        remember(actor,1);shared_made++;
+        if(shared_made<=8)object_report("the guest's network enemy made",object);
+    } else {static unsigned empty;if(empty++<8)rt_log("native guest enemies: a shared spawn made no network enemy (actor %llx)",(unsigned long long)actor);}
 }
 void xcx_native_guest_enemies_read_probe(uint64_t object) {
     static unsigned reports;
     uint64_t id=field(object,0x20);
-    if(reports>=16 || (id>>48)!=2 || !share_test())return;
+    if(reports>=16 || (id>>48)!=2 || !(share_test() || xcx_native_guest_enemies_shared()))return;
     reports++;object_report("an object of the guest's read here",object);
 }
 
@@ -100,17 +134,17 @@ static int enabled(void) {
     const char *v=cfg_get("XCX_NATIVE_GUEST_ENEMIES");
     return !v || strcmp(v,"off");
 }
+/* TEST AID: XCX_TEST_GUEST_NEAR_M = <metres> retires the guest's own enemies only that near the host, so a test can
+   look at the host's copies from close by. */
+static float near_m(void) {
+    const char *v=cfg_get("XCX_TEST_GUEST_NEAR_M");
+    int m=v?atoi(v):0;
+    return m>0 && m<NEAR_M?(float)m:(float)NEAR_M;
+}
 static float ground(const float a[3],const float b[3]) {
     float dx=a[0]-b[0],dz=a[2]-b[2];return sqrtf(dx*dx+dz*dz);
 }
 
-/* The local enemies this guest placed in the session: placement thread (created) and controller tick (tick) both
-   write, under `busy`. */
-static struct { uint64_t actor; uint32_t handle; } locals[LOCALS];
-static unsigned local_count;
-static atomic_flag busy=ATOMIC_FLAG_INIT;
-static unsigned placed,turned,retired,reports;
-static uint64_t tick_ms;
 
 int xcx_native_guest_enemies_spawn(Cpu *c) {
     float at[3]={0},host[3]={0};
@@ -126,7 +160,9 @@ int xcx_native_guest_enemies_spawn(Cpu *c) {
         return 0;
     }
     placed++;
-    int share=share_test() && share_tests<SHARE_TESTS && !share_controller;
+    /* native_guest_enemies = share: while the host's slots for them have room; the test aid: its first three */
+    int share=!share_controller && ((xcx_native_guest_enemies_shared() &&
+        shared_live()<(unsigned)(XCX_NATIVE_ENEMY_SLOTS-XCX_NATIVE_GUEST_SLOT_FIRST)) || (share_test() && share_tests<SHARE_TESTS));
     if(share) {
         /* The spawn makes a network enemy only on the game that created the session: 0x384c60 tests the session
            controller's byte +0x10e8 (set by the session's creation, main+0x45cb84) and returns no enemy when it
@@ -137,31 +173,46 @@ int xcx_native_guest_enemies_spawn(Cpu *c) {
         uint64_t ticked=atomic_load_explicit(&session_controller,memory_order_relaxed);
         if(!pointer(controller) || controller!=ticked || !rd(controller+0x10e8,&was,1) || was) {
             share=0;static unsigned refusals;
-            if(refusals++<8)rt_log("native guest enemies: TEST AID no share: controller %llx (the ticks' %llx) byte %u",
+            if(refusals++<8)rt_log("native guest enemies: no share: controller %llx (the ticks' %llx) byte %u",
                 (unsigned long long)controller,(unsigned long long)ticked,(unsigned)was);
         }
         else {uint8_t one=1;share_controller=controller;share_tests++;*(volatile uint8_t *)(uintptr_t)(controller+0x10e8)=one;}
     }
     if(reports<24 || share) {reports++;
         rt_log("native guest enemies: placement %u ordinal %u data %u spawns here, %.0f m from the host%s",
-            (unsigned)c->x[1],(unsigned)c->x[2],(unsigned)c->x[3],d,share?" (TEST AID: down the network-enemy path)":"");}
+            (unsigned)c->x[1],(unsigned)c->x[2],(unsigned)c->x[3],d,share?" (shared: down the network-enemy path)":"");}
     return share?2:1;
 }
 
 void xcx_native_guest_enemies_created(uint64_t actor) {
-    if(enabled() && share_test() && pointer(actor) && pointer(field(actor,0x1c8))) {
-        static unsigned made;
-        if(made<SHARE_TESTS*2){made++;object_report("the guest's network enemy made",field(actor,0x1c8));}
-    }
-    if(!enabled() || !pointer(actor) || field(actor,0x1c8))return;   /* a shared copy has its object at +0x1c8 */
+    /* a network enemy (its object at +0x1c8): a copy of the host's, or one of this guest's recorded at the spawn's return */
+    if(!enabled() || !pointer(actor) || field(actor,0x1c8))return;
     uint8_t type=0;
     if(!rd(actor+0xb4,&type,1) || type!=5)return;                     /* 5: an enemy */
+    remember(actor,0);
+}
+
+/* Each tick, for every network enemy of this guest's: the type-4 object's own update (main+0x43af2c, the
+   object class's +0x40), which hands the changed values (HP, state, the owner key) to the game's property
+   manager, as the host does for its own enemies (coop_native_enemies.c publish). Without it the other game
+   receives the enemy's appearance and never its values, and makes no copy. The same conditions as there: the
+   object of this actor, the class's update still 0x43af2c, a supported appearance state (+0x64 1, cache +0x1788
+   at most 1) and the game's clock running (main+0x2782e08, +0x4c 2 or 3). */
+static void publish_shared(Cpu *c) {
+    uint64_t clock=field(MAIN(0x2782e08),0);uint32_t cached;uint16_t state;
+    if(!clock || (word(clock,0x4c)&~1u)!=2 || field(MAIN(0x1c557f8),0x40)!=MAIN(0x43af2c) || !rt_dispatch_lookup(MAIN(0x43af2c)))return;
     if(atomic_flag_test_and_set_explicit(&busy,memory_order_acquire))return;
-    unsigned at=local_count;
-    for(unsigned i=0;i<local_count;i++)if(!locals[i].actor || resolve(locals[i].handle)!=locals[i].actor){at=i;break;}
-    if(at<LOCALS) {
-        locals[at].actor=actor;locals[at].handle=word(actor,0x130);
-        if(at==local_count)local_count++;
+    static unsigned reports;
+    for(unsigned i=0;i<local_count;i++) {
+        uint64_t actor=locals[i].actor,object;
+        if(!locals[i].shared || !actor || resolve(locals[i].handle)!=actor)continue;
+        object=field(actor,0x1c8);
+        if(!pointer(object) || field(object,0)!=MAIN(0x1c557f8) || !rd(object+0x64,&state,2) || state!=1 ||
+           !rd(object+0x1788,&cached,4) || cached>1)continue;
+        call1(c,MAIN(0x43af2c),object);
+        if(reports<8){reports++;uint32_t after=0;(void)rd(object+0x1788,&after,4);
+            rt_log("native guest enemies: shared enemy %llx: its update 0x43af2c ran (cache %u, then %u; owner key %llu, HP present %u)",
+                (unsigned long long)field(object,0x20),cached,after,(unsigned long long)field(object,0x58),(unsigned)(field(object,0x260)&0xff));}
     }
     atomic_flag_clear_explicit(&busy,memory_order_release);
 }
@@ -182,6 +233,7 @@ void xcx_native_guest_enemies_tick(Cpu *c,uint64_t controller,int joined) {
         return;
     }
     uint64_t now=plat_now_ms();
+    if(c && enabled())publish_shared(c);
     if(!c || !enabled() || now-tick_ms<TICK_MS)return;
     tick_ms=now;
     float host[3];
@@ -193,7 +245,7 @@ void xcx_native_guest_enemies_tick(Cpu *c,uint64_t controller,int joined) {
         if(!actor)continue;
         if(resolve(locals[i].handle)!=actor) {locals[i].actor=0;continue;}   /* died or left on its own */
         live++;
-        if(!rd(actor+0x50,at,sizeof at) || ground(at,host)>=(float)NEAR_M || !idle(actor))continue;
+        if(!rd(actor+0x50,at,sizeof at) || ground(at,host)>=near_m() || !idle(actor))continue;
         call1(c,MAIN(0x1ef7e0),actor);
         locals[i].actor=0;retired++;live--;
         if(retired<=24)rt_log("native guest enemies: own enemy %x retired, the host is %.0f m from it (%u retired so far)",
@@ -202,6 +254,6 @@ void xcx_native_guest_enemies_tick(Cpu *c,uint64_t controller,int joined) {
     atomic_flag_clear_explicit(&busy,memory_order_release);
     static uint64_t summary_ms;
     if(now-summary_ms>=30000) {summary_ms=now;
-        rt_log("native guest enemies: %u own enemies now, %u placed here, %u turned away, %u retired near the host",
-            live,placed,turned,retired);}
+        rt_log("native guest enemies: %u own enemies now (%u of them shared), %u placed here, %u turned away, %u retired near the host",
+            live,shared_live(),placed,turned,retired);}
 }

@@ -142,6 +142,21 @@ static inline void xcx_native_enemy_slot_bind_id(uint64_t id) { xcx_native_enemy
 static inline int xcx_native_enemy_slot_active(unsigned s) {
     return s == 0 || (s < XCX_NATIVE_ENEMY_SLOTS && xcx_native_enemy_spec_table.slot[s].id);
 }
+/* The guest's own shared enemies (native_guest_enemies = share, coop_native_guest_enemies.c): on both games the
+   slots from XCX_NATIVE_GUEST_SLOT_FIRST on hold the enemies the guest owns (copies on the host), the others the
+   host's (copies on the guest). Without sharing every slot is the host's. */
+enum { XCX_NATIVE_GUEST_SLOT_FIRST = 48 };
+#ifdef XCX_NATIVE_ENEMY_SPEC_PURE
+static inline int xcx_native_guest_enemies_shared(void) { return 0; }
+#else
+static inline int xcx_native_guest_enemies_shared(void) {
+    const char *v = cfg_get("XCX_NATIVE_GUEST_ENEMIES");
+    return v && !strcmp(v, "share");
+}
+#endif
+static inline int xcx_native_enemy_slot_guests(unsigned s) {
+    return s >= XCX_NATIVE_GUEST_SLOT_FIRST && s < XCX_NATIVE_ENEMY_SLOTS && xcx_native_guest_enemies_shared();
+}
 /* Natural slots (step 3). */
 static inline int xcx_native_enemy_slot_natural(void) {
     xcx_native_enemy_spec_configure();

@@ -383,7 +383,7 @@ the only enemies around the host.
   (coop_native_player_flow.c xcx_native_player_flow_teammate_place). While none is known, placements are turned
   away and nothing is retired, as before.
 - `native_guest_enemies = off` in the guest's xcx.ini (`XCX_NATIVE_GUEST_ENEMIES`) turns this off: the guest turns
-  every placement away.
+  every placement away. `share` (in both games) also shares them with the host: see below.
 
 Tested with two games on one computer, the host riding its Skell at FN Site 116:
 
@@ -403,7 +403,17 @@ the session's creation sets the byte at main+0x45cb84) and returns no enemy when
 the one call; a hook where the call returns (main+0x384bac, coop_native_enemy_spawn_observe.c
 xcx_native_enemy_spawn_returned) puts it back. In a pair run the guest's game made three network enemies with ids in
 its own namespace (2), owner peer 2, and sent them itself; the host's game read all three (its type-4 post-read). Both
-games kept running and refused no more carriers than without the aid. The host makes no actor for them yet.
+games kept running and refused no more carriers than without the aid.
+
+Second step, the host's copies: `native_guest_enemies = share` in both games' xcx.ini. Slots 48 to 63 of the 63
+become the guest's (coop_native_enemy_spec.h XCX_NATIVE_GUEST_SLOT_FIRST): the host's own enemies use 1 to 47, and
+the host runs the copy code (coop_native_enemy_receive.c) on 48 to 63 for the guest's enemies, as the guest runs it
+on 1 to 47 for the host's. The guest sends up to 16 far placements down the network path, and each frame runs each
+one's own update (main+0x43af2c, as coop_native_enemies.c publish does for the host's), which hands its HP, state and
+owner key (2) to the game's property manager. Without that the host got the appearance and never the values, and
+made no actor. In a pair run the host made actors for 4 of the guest's enemies, with the guest's HP. Not yet seen on
+the host's screen: they stood 450 to 550 m from where the host arrived. The test aid `XCX_TEST_GUEST_NEAR_M`
+(guest) retires the guest's own enemies only that near the host, for a close look.
 
 ### Request fast travel
 
