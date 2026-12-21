@@ -670,7 +670,7 @@ no pattern at all (`own picture`). `tests/xcx_background_test.py`, run in CI, ch
 the shader's colour table against it.
 
 **The test** ([xcx_background.txt](../tools/input/plans/xcx_background.txt)) shoots the field with and without the
-interface, the main menu, the battle palette, a smaller window and back, each upscaler, and a map jump, with a
+interface, the main menu, the battle palette and drawn weapons, a smaller window and back, each upscaler, and a map jump, with a
 screenshot every half second besides. Runs of 21 December 2026, at 1920×1080:
 
 | Path into the window image | Result |
@@ -693,6 +693,60 @@ screenshot every half second besides. Runs of 21 December 2026, at 1920×1080:
 Not covered yet: HDR output (the shots read the window texture, which clips HDR; the pattern was not looked at on an
 HDR display), FSR 4, the supersampled render scales, cutscenes and movies.
 
+## A background from another process
+
+Milestone 6, second piece: with `XCX_BRIDGE_BACKGROUND=share` the picture under the interface comes from another
+process, through a shared-memory block the game makes at start. The test producer draws the same pattern as the first
+piece. The Unreal viewer is to be the real producer (the third piece).
+
+**The block** ([xcx_bridge_bg.h](../runtime/xcx_bridge_bg.h), named `Local\xcx-bridge-bg-<pid>` after the game's
+process) has a header and two picture slots of up to 3840×2160 RGBA bytes each (66 MB, pagefile-backed: only the pages
+a producer writes are touched). In the header the game writes the render frame it is at, the counter the bridge
+samples carry as their frame (`XBR_OFF_FRAME`). A producer stamps each picture with the frame it drew it for and writes
+it into the slot holding the older picture, under a sequence counter as in [the transport](#the-transport); the game
+copies the newest whole picture out and drops a copy the producer changed meanwhile. Neither side waits for the other.
+
+**When the game draws it** ([vk_background.c](../runtime/vk_background.c)): at its scene draw, the same place as the
+pattern, when the newest picture is whole and at most `XCX_BRIDGE_BACKGROUND_LATE` frames older than the frame being
+drawn (4 when not set). Otherwise, and before any picture arrives, the game draws its own scene in that frame. A
+stalled, late or killed producer therefore gives the game's picture back within a few frames. A picture of another size is
+stretched over the scene (nearest pixel). The game copies it each frame into a host-visible buffer of its own, which the
+fragment shader ([bg_image.frag](../runtime/shaders/bg_image.frag)) reads. Every 600 frames the log counts the frames
+that showed the picture and, for the others, why not (no picture, late, torn, bad size, no buffer free, no scene draw),
+and it names the frame of each change.
+
+**The producer** [xcx_bg_producer.py](../tools/xcx_bg_producer.py) finds the newest game's block and publishes one
+picture each time the game moves on a frame. It can also misbehave: `--lag N` (stamps N frames behind),
+`--stall-after S` (stops publishing, keeps the block), `--size WxH`. `tests/xcx_bridge_bg_test.py`, run in CI, checks the
+block without the game: a fast producer against a slow reader keeps no torn picture (while copies without the counter's
+check do tear), the slots' order, a producer that died mid-write, the refusals, and a picture handed from the Python
+producer to the C side in another process.
+
+**The live run** ([xcx_background_share.txt](../tools/input/plans/xcx_background_share.txt), 21 December 2026, 1920×1080):
+the game in the field and its main menu, with producers started one after another beside it (each a separate run of the
+producer; the frames are the game's log):
+
+| Producer | The game |
+| --- | --- |
+| none yet (loading, title, the first seconds in the field) | its own scene |
+| fresh, 25 s | the picture from frame 1757, under the HUD and the main menu; 0.01 frames old on average |
+| stalls after 4 s | the picture, then its own scene from frame 3331, 3.7 s in |
+| stamps 8 frames late | its own scene throughout |
+| 960×540 | the picture, stretched (the screenshots match the pattern pixel for pixel) |
+| fresh, killed after 6 s | the picture, then its own scene from frame 5048 |
+| a new one | the picture again from frame 5406, until it ended |
+
+No copy was torn and no frame lacked a free buffer. Between two producers the game showed its own scene for the 26 to
+32 frames the next one took to start. The screenshot series agrees with the log at every change, and the game's
+screenshots without the picture show its real field scene under the HUD. The Python producer takes 3 to 17 ms a
+picture at 1920×1080. The game's mean frame rate in the minute spent mostly on the shared picture was 54.7 fps, against
+53.6 in a run with the pattern, measured over whole minutes with loads in them, not as a comparison of the two
+alone. In the main menu's gear screen, which shows a character preview, there is no scene draw: the game keeps its own
+picture there.
+
+Not covered yet: a producer on another machine (the block is local), HDR output (the shader writes the bytes as SDR),
+and the cost of the per-frame copy at 4K.
+
 ## Milestones and independent tests
 
 Each row is a milestone: a set of commits on its own branch, tested on its own and merged locally before the next one
@@ -705,7 +759,7 @@ starts. Keep the experiment off by default.
 | 3 | Add the Unreal grid, camera and capsule viewer ([The viewer](#the-viewer)). | Replay a synthetic axis test that includes a left/right landmark pair, so a mirrored basis shows at once, then compare live views. Aim for at most two pixels of static landmark error at 1080p. Measure moving error separately. |
 | 4 | Convert and place one local shoreline sample ([The shoreline sample](#the-shoreline-sample)). | Compare three landmarks, the waterline and player foot contact at two camera angles. Reload the area twice. |
 | 5 | Track one enemy as a proxy ([The enemy](#the-enemy); the sphere in [The viewer](#the-viewer)). | Follow its marker through combat, despawn and a return visit. Check that a reused handle never revives the old proxy. |
-| 6 | Test a replacement background beneath XCX's UI ([A background under the interface](#a-background-under-the-interface)). | Use a generated test pattern. Verify menus, fades, resizing and immediate fallback with no viewer connected. |
+| 6 | Test a replacement background beneath XCX's UI ([A background under the interface](#a-background-under-the-interface), [from another process](#a-background-from-another-process)). | Use a generated test pattern. Verify menus, fades, resizing and immediate fallback with no viewer connected. |
 
 After these tests, decide separately whether to pursue full actor animation, world
 streaming and GPU image sharing. The first useful deliverable is a recording that

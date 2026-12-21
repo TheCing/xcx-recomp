@@ -64,6 +64,8 @@ TESTS = [
     (['tests/xcx_viewer_test.py', '-v'], BOTH, [],
      'the Unreal bridge viewer without Unreal: its offsets, its camera and projection maths, the screenshot measure '
      '(the enemy sphere among the markers)'),
+    (['tests/xcx_bridge_bg_test.py', '-v'], BOTH, [],
+     "the bridge's background block (runtime/xcx_bridge_bg.c): torn pictures, slot order, refusals, the Python producer"),
     (['tests/xcx_background_test.py', '-v'], BOTH, [],
      "the bridge's background test pattern check (tools/xcx_background_check.py) on made-up pictures"),
     (['tests/xcx_shoreline_test.py', '-v'], BOTH, [],

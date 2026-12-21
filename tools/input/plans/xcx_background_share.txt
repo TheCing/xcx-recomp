@@ -1,0 +1,26 @@
+# Milestone 6 of docs/xcx-unreal-bridge.md, "A background from another process": with XCX_BRIDGE_BACKGROUND=share the
+# game draws the newest picture another process put in its background block (runtime/xcx_bridge_bg.h) in place of its
+# 3D scene, while the picture is recent enough, and its own scene otherwise. This plan stands in the field for about a
+# minute and a half, with the main menu open once, while tools/xcx_bg_producer.py runs beside it in its ways of
+# misbehaving (the commands are in the doc); the game's log names the frame each change took effect at, and a
+# screenshot every half second (XCX_SHOTS) shows which picture was drawn.
+title Background from another process
+nomenu
+world 20
+pos ready
+step field The field, with a producer's picture once it starts
+warp -1796,-37,5976 @90
+wait 120
+warp -1556,-40,5976 @0
+wait 300
+shot field
+step menu The main menu over the shared picture
+button PLUS
+wait 120
+shot menu
+button B
+wait 120
+shot menu-closed
+step wait The producer's ways of misbehaving, one after another
+wait 5400
+shot end
