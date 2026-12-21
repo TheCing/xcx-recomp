@@ -444,6 +444,21 @@ and on the enemy taking the damage numbers in the fight. Two landmark measuremen
 of the landmarks, not the enemy. The party stood 480 m from the anchor in one shot, so the landmarks were too small to
 find. In two others the red landmark was cut by the picture's edge, which moves its centroid.
 
+**The enemy, live** (milestone 5): two runs of the enemy test plan, the game muted and sharing its samples, with the
+viewer following it and taking a screenshot every 1.5 s. In both, the viewer made and removed each track's proxy at
+exactly the samples where the game's recording begins and ends the track (three tracks a run).
+- In the first run (93 screenshots) the plan's fight missed: the enemy targeted after the map jump stood 140 m off,
+  beyond the walk. The orange sphere measured within 1.33 px of the game's matrices in 46 still screenshots, and
+  within 1.12 px in 13 moving ones.
+- In the second (35 screenshots) the party fought the third track's enemy to its death. The sphere measured within
+  0.47 px still and 0.49 px moving. Most fight screenshots leave it out: the enemy stood beside the leader, touching
+  the capsule. Laid beside the game's nearest frames, the sphere rose with the enemy when the party launched it into
+  the air, stood just above the capsule with the enemy behind the leader, and turned grey (depleted) as the enemy
+  filled the camera. The viewer drew the game's camera with a median age of 8.9 ms, at most two game updates behind.
+- Every failed measurement in the two runs (45 and 43) was a landmark. Some were cut by the picture's edge, and others
+  were found too small to measure with the party some 450 m from the anchor after the plan's warps. None was the
+  enemy.
+
 Not yet checked:
 - Letterboxed or non-16:9 windows. The viewport rectangle is assumed to fill the target, as it did in every run.
 - Two games at once (host and guest). The viewer follows one process, the first it finds or `-XcxPid`.
