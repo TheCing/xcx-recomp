@@ -71,7 +71,7 @@ functions or send co-op commands. A single-player session should work with netwo
    and keeps the copy only if the counter was even and unchanged on both sides of the
    copy; otherwise it retries or keeps its previous frame. A triple buffer works too
    if copies grow large. XCX must never wait for Unreal.
-4. **Draw the snapshot.** A proposed Unreal C++ component reads a local copy on
+4. **Draw the snapshot.** An Unreal C++ actor ([The viewer](#the-viewer)) reads a local copy on
    the Unreal game thread, validates it and moves a camera and leader proxy together
    before rendering. On a new scene, discard the previous proxies. When updates
    stop, mark the view stale and hide it. A restarted viewer can join from one
@@ -293,6 +293,97 @@ Not yet checked: the POSIX side (`/dev/shm`) has not been built or run; the CI t
 which will be its first run. A co-op host and guest sharing at the same time has not been tried (the names differ by
 pid).
 
+## The viewer
+
+Milestone 3: an Unreal plugin, [unreal/XcxBridgeViewer](../unreal/XcxBridgeViewer), that follows a running game
+(the transport above) or plays a recording, and draws what the samples say:
+
+- A camera at the game camera's position and orientation, with the game's own projection matrix. The plugin's local
+  player ([XcxViewerLocalPlayer.cpp](../unreal/XcxBridgeViewer/Source/XcxBridgeViewer/Private/XcxViewerLocalPlayer.cpp),
+  `GetProjectionData`) swaps it into the view, so the off-centre terms carry over as well as the field of view and
+  aspect ratio.
+- A magenta capsule (0.35 m radius, 1.8 m tall) at the leader's feet, turned to its facing, with a cyan nose 0.6 m
+  in front of it at 1.2 m. It has no collision, physics or gravity.
+- A 1 m ground grid and four landmarks around the anchor, which is where the leader stood when the scene began.
+  The landmarks are spheres 3 m toward +x (red) and −x (green), 2.5 m up (blue) and 3 m toward +z (yellow), all in
+  XCX coordinates. Red and green are the left/right pair.
+- A status line. It says "no game connected" while no block is found, "STALE" when the game has published nothing
+  new for half a second, and "(loading)" while the field is not loaded. The capsule hides while stale or loading.
+  On a new process, session or scene the anchor is set again.
+
+The conversion is the one proposed in [Make the two views agree](#make-the-two-views-agree):
+`UE = 100 × XCX (z, −x, y)` and yaw `= −facing`. The tests below found it right: no mirror, a metre per unit, and
+the right heading. Unreal's camera is built from the game camera's forward and up vectors. Because the basis
+change flips handedness, the game's camera right becomes Unreal's camera right. The reader uses the same
+sequence-counter check as `xcx_bridge_live.py`, finds `xcx.exe` processes by name, and follows a game that exits
+and starts again. It also refuses a block with a magic, version or size it does not know.
+
+By default the viewer draws flat colours with post-processing off, so there is no anti-aliasing, motion blur or
+exposure (`-XcxLit` turns them back on). It also caps itself at 60 frames a second (`-XcxMaxFps`): uncapped, the
+nearly empty scene ran at about 700 frames a second, and the game, sharing the GPU, dropped from 58 updates a second
+to 49 in one run and to 12 in another.
+
+**Setup.** Unreal Engine 5.9 and Visual Studio 2022 with the C++ game workload. The host project lives outside
+the repository, by default in `D:\UnrealProjects\XcxViewer` (`--project` or `XCX_UE_PROJECT`; the engine is
+`--engine` or `XCX_UE_ENGINE`). [xcx_viewer.py](../tools/xcx_viewer.py) writes it and copies the plugin's source
+into it, so Unreal's `Binaries`, `Intermediate`, `Saved` and `DerivedDataCache` never land in the repository. Unreal's
+build tool refuses to build while an Unreal editor with Live Coding is open; close the editor first.
+
+~~~powershell
+python tools/xcx_viewer.py build                          # write the host project, copy the plugin, build it
+python tools/xcx_viewer.py run                            # live: the first xcx.exe started with XCX_BRIDGE_SHARE=1
+python tools/xcx_viewer.py run --replay <file.xbr>        # a recording
+python tools/xcx_viewer.py axis                           # the synthetic axis test (below)
+~~~
+
+The viewer's options (`-XcxPid`, `-XcxShots`, `-XcxShotSeqs`, `-XcxShotEvery`, `-XcxFrameLog`, `-XcxSeconds` and
+the rest) are listed in [XcxViewerActor.h](../unreal/XcxBridgeViewer/Source/XcxBridgeViewer/Public/XcxViewerActor.h).
+Each screenshot is saved with the sample it shows, so `xcx_viewer.py measure` can project the same markers with the
+game's matrices on its own and compare. The measurement leaves out a marker the capsule covers or touches, because
+its centroid would move.
+
+**Checks without Unreal.** `tests/xcx_viewer_test.py`, run in CI, checks four things:
+- The plugin's copy of the sample and block offsets matches the C headers.
+- The viewer's camera and projection maths, done again in numpy, put random points within 0.01 px of where the game's
+  matrices do.
+- A basis that keeps handedness swaps left and right.
+- The screenshot measurement finds markers to a fraction of a pixel, and fails a mirrored picture.
+
+**The axis test** (`xcx_viewer.py axis`, run here, not in CI) replays four synthetic samples in Unreal:
+- a plain view;
+- a view from the left with a rolled camera;
+- a wide view from above;
+- an off-centre projection.
+
+It screenshots each one at 1920×1080. All 17 markers the capsule leaves clear land within 0.42 px of where the game's
+matrices put them. With a mirrored basis the red and green landmarks would trade sides, hundreds of pixels off.
+
+**Live, beside the game** (one muted game, standing for 70 s, then a camera turn and a run while turning;
+[xcx_viewer_live.txt](../tools/input/plans/xcx_viewer_live.txt)):
+
+- Static error, against the game's matrices: across four runs the still screenshots had a worst error of 0.94 px
+  (75 markers in 35 screenshots), 0.66 px (112 markers in 56), 0.68 px (54 markers in 27) and, with the final
+  build, 0.70 px (70 markers in 35). That is under the 2 px aim.
+- Against the game's own picture: one still game frame with the viewer's frame laid over it
+  (`xcx_viewer.py overlay`). The capsule wraps the party leader from the feet to the top of the head, and stands
+  where the character stands. This check is by eye; no point in the game's picture has a measured position.
+- Moving error: in every viewer frame the camera it drew was the one the game had finished drawing at that moment,
+  or at most one game update older. For scale, one update of camera motion moves the landmarks by a median of
+  1.3 px (p95 about 30 px while turning). A moving screenshot can still be off by up to 26 px, because it may be
+  taken a frame away from the sample saved with it. Both programs' time from a finished frame to the screen is not
+  measured.
+- The game's frame rate with the capped viewer attached: 57.6 fps before the viewer started and 59.6 with it (the
+  scene was still settling, as in milestone 2). The game's update rate in the same run was 58.6 and 59.6 a second.
+
+- Stale state: the game's main menu (+) does not stop the samples; the game publishes one an update throughout,
+  with the leader standing where it was. To stop them with the game still running, the run suspended the game's
+  process for 4 s. The viewer said STALE once nothing new had come for 0.5 s, hid the capsule, and was live again
+  on the first sample after the game resumed. Every change of state is also written to the viewer's log.
+
+Not yet checked:
+- Letterboxed or non-16:9 windows. The viewport rectangle is assumed to fill the target, as it did in every run.
+- Two games at once (host and guest). The viewer follows one process, the first it finds or `-XcxPid`.
+
 ## Milestones and independent tests
 
 Each row is a milestone: a set of commits on its own branch, tested on its own and merged locally before the next one
@@ -302,7 +393,7 @@ starts. Keep the experiment off by default.
 | --- | --- | --- |
 | 1 | Record camera and leader samples with their source IDs on 2.0.0 ([The recording](#the-recording)). | Compare against world-probe logs while stationary, running, turning and fast travelling. Verify no recording when disabled, no stale scene after load and safe refusal on unsupported builds. |
 | 2 | Add the local snapshot transport and a console reader ([The transport](#the-transport)). | Replay synthetic samples. Stall, disconnect and restart the reader. Check for torn reads, invalid versions and blocked game frames. |
-| 3 | Add the Unreal grid, camera and capsule viewer. | Replay a synthetic axis test that includes a left/right landmark pair, so a mirrored basis shows at once, then compare live views. Aim for at most two pixels of static landmark error at 1080p. Measure moving error separately. |
+| 3 | Add the Unreal grid, camera and capsule viewer ([The viewer](#the-viewer)). | Replay a synthetic axis test that includes a left/right landmark pair, so a mirrored basis shows at once, then compare live views. Aim for at most two pixels of static landmark error at 1080p. Measure moving error separately. |
 | 4 | Convert and place one local shoreline sample. | Compare three landmarks, the waterline and player foot contact at two camera angles. Reload the area twice. |
 | 5 | Track one enemy as a proxy. | Follow its marker through combat, despawn and a return visit. Check that a reused handle never revives the old proxy. |
 | 6 | Test a replacement background beneath XCX's UI. | Use a generated test pattern. Verify menus, fades, resizing and immediate fallback with no viewer connected. |
