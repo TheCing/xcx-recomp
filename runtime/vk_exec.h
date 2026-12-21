@@ -140,6 +140,12 @@ uint8_t *vk_exec_scratch(VkExec *ex, uint64_t size, VkBuffer *buf, VkDeviceSize 
 extern int vk_lines_on;
 void vk_lines_draw(VkExec *ex);
 void vk_lines_frame(VkImage presented);
+// vk_background.c (XCX_BRIDGE_BACKGROUND=pattern): a test pattern in place of the scene's draw into the window image,
+// under the game's interface. vk_background_on: the setting (read at the first present); vk_background_draw: before
+// each draw then, 1 when the pattern took the draw's place (skip it); vk_background_frame: every present, in replay order.
+extern int vk_background_on;
+int vk_background_draw(VkExec *ex);
+void vk_background_frame(VkImage presented);
 // vk_bokeh.c (XCX_BOKEH): far bokeh as the game's scaling pass begins, the projection from the scene draws, per present.
 void vk_bokeh_pass(VkExec *ex);
 void vk_bokeh_draw(VkExec *ex);

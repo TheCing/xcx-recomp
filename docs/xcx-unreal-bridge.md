@@ -647,6 +647,52 @@ viewer's default view (no post-processing) is an sRGB encode of the same linear 
 fine ripples streaked along the horizon, and sparkles of the same size and spread. With the game's meshes in the
 `.xsm`, the waterline test in flat colours still passes (11 pictures, worst offset 3.0 px).
 
+## A background under the interface
+
+Milestone 6, first piece: with `XCX_BRIDGE_BACKGROUND=pattern` (off by default, read once at the first present) the
+game draws a test pattern where its 3D scene goes and its own interface over it, as it would over the scene. It shows
+where a picture from elsewhere, such as the Unreal viewer's, would go, and which of the game's screens are drawn over
+the scene and which in it. The preview shows the end result is possible; this piece shows where it fits in our renderer.
+
+**Where.** The game brings its finished scene into the window image it presents with one draw: the frame's first
+draw into that image, the FXAA and scaling pass or, at render scale 100, a plain copy
+([vk_exec_draw.c](../runtime/vk_exec_draw.c), `vk_exec_scene_draw`, the draw `XCX_HIDE_UI` keeps). Everything the game
+draws into the image after it is the interface. [vk_background.c](../runtime/vk_background.c) records the pattern in
+place of that draw, in its pass and over its viewport, and skips the game's draw. A frame without that draw keeps the
+game's own picture, and the log counts such frames every 600 presents.
+
+**The pattern** ([bg_pattern.frag](../runtime/shaders/bg_pattern.frag)) has only pure colours, so it reaches the
+window image exactly in any encoding: squares a ninth of the height in six colours, one white column that moves a
+square every frame (a held picture shows), and the frame's number in black and white cells along the bottom.
+[xcx_background_check.py](../tools/xcx_background_check.py) computes it again and says per screenshot what covers it:
+nothing (`pattern`), the interface over part of it (`interface`), a fade over all of it (`faded`, with the factor), or
+no pattern at all (`own picture`). `tests/xcx_background_test.py`, run in CI, checks the checker on made-up pictures and
+the shader's colour table against it.
+
+**The test** ([xcx_background.txt](../tools/input/plans/xcx_background.txt)) shoots the field with and without the
+interface, the main menu, the battle palette, a smaller window and back, each upscaler, and a map jump, with a
+screenshot every half second besides. Runs of 21 December 2026, at 1920×1080:
+
+| Path into the window image | Result |
+| --- | --- |
+| FXAA and scaling (render scale "game", upscaler FSR, then bilinear) | the pattern in every field frame (600 of 600 a report) |
+| the plain copy at render scale 100 | the same |
+| DLSS (render scale "game", the library from the installed game) | the same: with DLSS the scene still reaches the window image through that draw |
+
+- With the interface hidden the picture is the pattern to the pixel (100 %): nothing of the scene is left anywhere.
+- Over it, as over the scene: the field HUD, minimap, clock and area name, enemy level labels and their prompts,
+  hints, the main menu with its panels and the darkening behind them, the battle palette, party list, enemy bar,
+  damage numbers, item pick-ups and the translucent Battle Spoils window.
+- Fades are drawn over the scene, under the interface: in the fade from the title and around a map jump the whole
+  pattern is darkened by one factor (0.03 to 0.67 in the shots) while the HUD stays bright. So a background from
+  elsewhere fades with the game.
+- A smaller window (1280×720, live) gets the pattern at its own size, and back at 1920×1080.
+- The only frames with the game's own picture are black ones: the loads ("Now Loading", which have no scene draw) and
+  the fully black ends of fades, which look the same either way.
+
+Not covered yet: HDR output (the shots read the window texture, which clips HDR; the pattern was not looked at on an
+HDR display), FSR 4, the supersampled render scales, cutscenes and movies.
+
 ## Milestones and independent tests
 
 Each row is a milestone: a set of commits on its own branch, tested on its own and merged locally before the next one
@@ -659,7 +705,7 @@ starts. Keep the experiment off by default.
 | 3 | Add the Unreal grid, camera and capsule viewer ([The viewer](#the-viewer)). | Replay a synthetic axis test that includes a left/right landmark pair, so a mirrored basis shows at once, then compare live views. Aim for at most two pixels of static landmark error at 1080p. Measure moving error separately. |
 | 4 | Convert and place one local shoreline sample ([The shoreline sample](#the-shoreline-sample)). | Compare three landmarks, the waterline and player foot contact at two camera angles. Reload the area twice. |
 | 5 | Track one enemy as a proxy ([The enemy](#the-enemy); the sphere in [The viewer](#the-viewer)). | Follow its marker through combat, despawn and a return visit. Check that a reused handle never revives the old proxy. |
-| 6 | Test a replacement background beneath XCX's UI. | Use a generated test pattern. Verify menus, fades, resizing and immediate fallback with no viewer connected. |
+| 6 | Test a replacement background beneath XCX's UI ([A background under the interface](#a-background-under-the-interface)). | Use a generated test pattern. Verify menus, fades, resizing and immediate fallback with no viewer connected. |
 
 After these tests, decide separately whether to pursue full actor animation, world
 streaming and GPU image sharing. The first useful deliverable is a recording that
