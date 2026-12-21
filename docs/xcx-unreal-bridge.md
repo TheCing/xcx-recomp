@@ -139,7 +139,7 @@ the Definitive Edition MXMD layout as documented in the MIT-licensed xc3_lib pro
 (`xc3_lib/src/mxmd/legacy.rs` and `msrd.rs`). xc3_lib also reads XCX's world map
 (`map/ma9990.wismhd`, version 10011, in `xc3_lib/src/msmd/legacy.rs`, `MsmdV11`), and
 xc3_model turns it into map and prop models with their placements; its collision
-reading is unfinished and it reads nothing about water. Its exporter, xc3_gltf, writes
+reading is unfinished and it has no sea. Its exporter, xc3_gltf, writes
 the whole world at once. Milestone 4 used the game's collision instead
 ([The shoreline sample](#the-shoreline-sample)). Copied code keeps its header and gets
 a row in `THIRD_PARTY_NOTICES.md`.
@@ -405,16 +405,21 @@ from the game's data) goes outside the repository: the host project's `GameData`
 spheres while it is shown. For the beach, `--at -1230,4500 --radius 200` gives 311 ground and 7,321 rock triangles.
 The terrain's triangles are large (tens of metres), so a triangle counts when its box reaches into the radius.
 
-**Where the water is.** The collision files have no water body. Three measurements agree on a flat sea at −80:
+**Where the water is.** The collision files have no water body. Four measurements agree on a flat sea at −80:
 - The sea-wide file `ma00a_grd` holds two flat `ground` planes over the whole world, at −80 and −130. The export takes
   the upper one as the water's surface.
 - A party warped over the open sea ([xcx_water_probe.txt](../tools/input/plans/xcx_water_probe.txt)) dips to −81.52,
   then floats at exactly −80.988 at three places: a swimmer is held 0.99 m below the surface.
 - Fitted to a game frame of the beach, the collision's contour at height h meets the game's own sand-water edge best
   at h = −80.05 (median error 0.98 px over 19 points; the contour moves about 30 px per 0.1 m there).
+- The drawn terrain: xc3_gltf (xc3_lib at 0cf41b7) exports the world map, `map/ma9990.wismhd`, in about 10 s as a 3.3 GB
+  glTF, in the game's coordinates (its terrain vertex nearest the test's viewpoint is at −79.07, the collision there
+  −79.08). Within 200 m of the beach the seabed material (`ma02a_UnderSea`) never rises above −80, and the other terrain
+  has 342 vertices at exactly −80 and 1 of 1,241 below it: the shore is modelled to meet the water at −80.
 
-The render-side check, finding a model with a water material through xc3_gltf, has not been done: it exports the whole
-world map, and that run was not made.
+The sea's surface itself is not among the models xc3_lib reads: the export's 437 placed models with water materials
+(`ma02a_WaterLake01`, `WaterRiver01`, `WaterPond01` and others, named for lakes, rivers, ponds and falls) lie
+elsewhere; none is over the beach.
 
 **The test.** [xcx_shoreline.txt](../tools/input/plans/xcx_shoreline.txt) loads the beach three times: a map jump to
 the spit at (−1225, 4640), a short warp to the viewpoint (−1235, 4468), two camera angles (A: yaw −75, toward the
@@ -453,8 +458,8 @@ after every load. Each reload gave the same numbers within a pixel or two, and t
 scene. Angle A shows two rocks, B three.
 
 Not yet checked:
-- Drawn models: the sample is collision only. The game's map and prop models, their materials and the water's own
-  surface model (xc3_lib's map reader) are not converted.
+- Drawn models: the sample is collision only. The game's map and prop models and their materials are not converted,
+  though xc3_gltf exports them. How the game draws the sea's surface is not known.
 - Waves: the game's water surface moves; the sample's is a flat plane at −80.
 - Other places: only this beach. Sayram Lake and other water may sit at other heights.
 
