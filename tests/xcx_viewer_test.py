@@ -1,6 +1,7 @@
 """The parts of the Unreal bridge viewer (unreal/XcxBridgeViewer, tools/xcx_viewer.py) that run without Unreal:
 
-- the plugin's copy of the sample and block offsets matches runtime/xcx_bridge_format.h and xcx_bridge_share.h;
+- the plugin's copy of the sample and block offsets matches runtime/xcx_bridge_format.h and xcx_bridge_share.h, and
+  its frame-to-game writer's matches the background block, runtime/xcx_bridge_bg.h;
 - the viewer's way of drawing a sample (XCX to Unreal basis, a camera made from forward and up, the projection
   matrix XcxViewerLocalPlayer.cpp builds), done here in numpy, puts every point on the same pixel as the game's own
   matrices do, and a mirrored basis does not;
@@ -85,6 +86,24 @@ class Viewer(unittest.TestCase):
             self.assertEqual(1 << int(bit), c[name], name)
             found += 1
         self.assertGreater(found, 30)
+
+    def test_frame_to_game_matches_the_background_block(self):
+        # XcxBackgroundOut.h writes the block runtime/xcx_bridge_bg.h describes: the same sizes and offsets
+        text = (ROOT / 'runtime' / 'xcx_bridge_bg.h').read_text(encoding='utf-8')
+        c = {n: int(v, 0) for n, v in re.findall(r'#define\s+(XBG_[A-Z_0-9]+)\s+(0x[0-9A-Fa-f]+|[0-9]+)u?\b', text)}
+        c.update({n: int(v) for n, v in re.findall(r'\b(XBG_[A-Z_0-9]+)\s*=\s*([0-9]+)\b', text)})
+        plugin = (PLUGIN_SAMPLE_H.parent / 'XcxBackgroundOut.h').read_text(encoding='utf-8')
+        p = {n: int(v, 0) for n, v in re.findall(r'\b([A-Z][A-Za-z0-9]+)\s*=\s*(0x[0-9A-Fa-f]+|[0-9]+)\b', plugin)}
+        names = {'Magic': 'XBG_MAGIC', 'Version': 'XBG_VERSION', 'HeaderBytes': 'XBG_HEADER_BYTES',
+                 'SlotHeader': 'XBG_SLOT_HEADER', 'Slots': 'XBG_SLOTS', 'MaxW': 'XBG_MAX_W', 'MaxH': 'XBG_MAX_H',
+                 'OffVersion': 'XBG_OFF_VERSION', 'OffState': 'XBG_OFF_STATE', 'OffMaxW': 'XBG_OFF_MAX_W',
+                 'OffMaxH': 'XBG_OFF_MAX_H', 'OffNow': 'XBG_OFF_NOW', 'SlotSeq': 'XBG_S_SEQ', 'SlotW': 'XBG_S_W',
+                 'SlotH': 'XBG_S_H', 'SlotStamp': 'XBG_S_STAMP', 'SlotTime': 'XBG_S_TIME',
+                 'SlotProducer': 'XBG_S_PRODUCER', 'SlotFormat': 'XBG_S_FORMAT', 'SlotPixels': 'XBG_S_PIXELS',
+                 'StateOpen': 'XBG_OPEN', 'FormatRGBA8': 'XBG_RGBA8'}
+        for ours, theirs in names.items():
+            self.assertIn(ours, p, ours)
+            self.assertEqual(p[ours], c[theirs], ours)
 
     def test_viewer_drawing_matches_the_game_matrices(self):
         rng = np.random.default_rng(1)
