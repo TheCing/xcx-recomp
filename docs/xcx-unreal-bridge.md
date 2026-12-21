@@ -139,7 +139,8 @@ the Definitive Edition MXMD layout as documented in the MIT-licensed xc3_lib pro
 (`xc3_lib/src/mxmd/legacy.rs` and `msrd.rs`). xc3_lib also reads XCX's world map
 (`map/ma9990.wismhd`, version 10011, in `xc3_lib/src/msmd/legacy.rs`, `MsmdV11`), and
 xc3_model turns it into map and prop models with their placements; its collision
-reading is unfinished and it has no sea. Its exporter, xc3_gltf, writes
+reading is unfinished, and for XCX it skips the map's environment model, which holds the sea
+([How the game draws the sea](#how-the-game-draws-the-sea)). Its exporter, xc3_gltf, writes
 the whole world at once. Milestone 4 used the game's collision instead
 ([The shoreline sample](#the-shoreline-sample)). Copied code keeps its header and gets
 a row in `THIRD_PARTY_NOTICES.md`.
@@ -417,9 +418,10 @@ The terrain's triangles are large (tens of metres), so a triangle counts when it
   −79.08). Within 200 m of the beach the seabed material (`ma02a_UnderSea`) never rises above −80, and the other terrain
   has 342 vertices at exactly −80 and 1 of 1,241 below it: the shore is modelled to meet the water at −80.
 
-The sea's surface itself is not among the models xc3_lib reads: the export's 437 placed models with water materials
+The sea's surface is not among the models the export holds: its 437 placed models with water materials
 (`ma02a_WaterLake01`, `WaterRiver01`, `WaterPond01` and others, named for lakes, rivers, ponds and falls) lie
-elsewhere; none is over the beach.
+elsewhere; none is over the beach. The sea is the map's environment model, which xc3_model skips for XCX
+([How the game draws the sea](#how-the-game-draws-the-sea)); its surface is at −80 too.
 
 **The test.** [xcx_shoreline.txt](../tools/input/plans/xcx_shoreline.txt) loads the beach three times: a map jump to
 the spit at (−1225, 4640), a short warp to the viewpoint (−1235, 4468), two camera angles (A: yaw −75, toward the
@@ -459,9 +461,66 @@ scene. Angle A shows two rocks, B three.
 
 Not yet checked:
 - Drawn models: the sample is collision only. The game's map and prop models and their materials are not converted,
-  though xc3_gltf exports them. How the game draws the sea's surface is not known.
-- Waves: the game's water surface moves; the sample's is a flat plane at −80.
+  though xc3_gltf exports them.
+- Waves: the game's sea is a flat mesh whose look moves (scrolling normal maps, below); the sample draws a flat plane
+  at −80 in one colour.
 - Other places: only this beach. Sayram Lake and other water may sit at other heights.
+
+## How the game draws the sea
+
+The sea is two meshes of the map's environment model, the one model in the world map's `env_models` list. It lies in
+the first block of `map/ma9990.wismda` (block name `fix.temp_wi`, 4,481,024 bytes unpacked), and the stream entry
+that points at it is at 0x36d8 in `ma9990.wismhd`. xc3_lib reads the block (`SkyModelData` in
+`xc3_lib/src/map/legacy.rs`), but xc3_model's XCX loader (`MapRoot::from_msmd_v11` in `xc3_model/src/map.rs`)
+leaves environment models out; only its Xenoblade 2 and 3 loader calls `load_env_model`. That is why the xc3_gltf
+export has no sea. Besides the two sea meshes, the model holds the sky: 11 meshes with clouds, sun, galaxy and a
+planet. The model has 19 textures of its own.
+
+| Mesh | Material | Vertices | Height | Pass | Look |
+| --- | --- | --- | --- | --- | --- |
+| 0 | `lambert1` | 559, stride 20: position, colour, normal | −115 | opaque, into the G-buffer | vertex colour (17, 34, 61): the deep water seen through the surface |
+| 12 | `SEA_01` | 559, stride 32: position, UV, colour, normal, tangent | −80 | translucent, after lighting | the water surface |
+
+Both use the same 2,958 indices (986 triangles): an octagon about 43 km across (x −21,497…21,430, z −21,716…21,626)
+that covers the whole map, with finer triangles in the middle and a few holes cut in it. Its UVs are the world
+position over 3 plus a fixed offset (u = x/3 + 11.74, v = z/3 + 15.48), normals point straight up and tangents along
++x. The game draws it in world coordinates with an identity model matrix, every frame wherever the camera is.
+
+`SEA_01` (blend mode Blend, back faces culled, depth test less-or-equal) binds five of the model's textures. The
+fragment shader reads them, and three of the game's screen targets, as follows (slots as the frame dump lists them):
+
+| Slot | Texture | Size, format | Use in the shader |
+| --- | --- | --- | --- |
+| 0 | `WATER_REF01` | 32×32 BC1 | reflection colour, looked up by the reflected view direction |
+| 1 | `MA00A_WAVE_DEPTH` | 256×256 BC1 | large-scale colour, on the slowest UV layer (scale 0.001) |
+| 2 | `FRACTALL2_NRM` | 512×512 BC5 | the wave normals, four samples on four scrolling UV layers |
+| 3 | `VIEW01TS_ALPHA` | 1024×1024 BC1 | a mask: how much two of the four normal layers count |
+| 4 | `MA00A_WAVE02` | 256×256 BC3 | wave detail, three samples on three more layers |
+| 5 | the scene depth (RGBA8) | 1920×1080 | the water depth behind each pixel |
+| 6 | a scene target (RGBA8) | 1920×1080 | read twice and blended |
+| 7 | the lit scene, half size | 960×540 | what the water refracts |
+
+Its material animation (group 2, nine entries) scrolls nine UV layers linearly, one texture repeat per 2,000 to
+8,000 frames (67 to 267 s at 30 fps), some along u and v separately, looping. The game passes them to the shaders as
+nine 2×4 UV matrices with scales from 0.001 to 0.5 (uniform block c4). The fragment shader blends the four normal
+samples and moves the screen position by the normal (by up to 0.7, clamped by the support buffer) to read the lit
+scene behind the water. It mixes a shallow colour (0.12, 0.45, 0.37) toward a deep one (0.05, 0.09, 0.10) by the
+depth of water behind the pixel. Then it adds the `WATER_REF01` reflection, tinted, and a specular highlight toward
+the light directions, and writes the HDR target. The sea height −80 is in its uniforms too (c3[33].x and c6[5].x).
+
+How it was found, with the frame dump ([testing.md](testing.md), "What a draw is"): in a capture at the beach, hiding
+each translucent draw after lighting in turn (`XCX_DRAW_HIDE`) found the surface (guest vs `f3a64d0b694997f8`, fs
+`78f31370f5b16763`); without it, what lies under the surface shows, the seabed near the shore. Both sea draws are
+made at `main+0x98ecf0` from `main+0x9a9234` (`XCX_DRAW_CALLERS=3`), which is called from two functions, returning to
+`main+0x9ac83c` and `main+0x9aca2c`. Each walks a list of models at +0x420 of its object; which one draws which pass
+was not checked. `XCX_DUMP_MESH=2958` saved both meshes, and their bytes are those of the block above. The block was read with a small program on xc3_lib that prints the models, materials, animations and vertex
+layouts and writes the textures as PNG; it and its output stay outside the repository.
+
+Drawing it in Unreal: import mesh 12 as a static mesh at −80 (and mesh 0 at −115 for the colour under it), and build
+a translucent material from the five textures: the scrolling normal layers weighted by the mask, colour by water
+depth, refraction of the scene behind it, and the reflection lookup. Height and outline then match the game's
+exactly, since the mesh is the game's own. Colours and timing would be matched against the game's pictures, as the
+shoreline test does for the waterline.
 
 ## Milestones and independent tests
 
