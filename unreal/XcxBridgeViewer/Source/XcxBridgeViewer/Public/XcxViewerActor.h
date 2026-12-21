@@ -1,0 +1,83 @@
+// The viewer (docs/xcx-unreal-bridge.md, "The viewer"): moves a camera and a leader capsule from each bridge sample,
+// and draws a ground grid and four landmarks around the place the leader stood when the scene began. Says on screen
+// when no game is connected, when samples stop (stale) and while the game loads. Command-line options:
+//
+//   -XcxPid=<pid>                 live from that process (default: the first xcx.exe with a block)
+//   -XcxReplay=<file.xbr>         play a recording instead; -XcxReplayRate=<r> (default 1)
+//   -XcxShots=<dir>               screenshots, each with the sample it shows (<name>.xbr) and a line in shots.jsonl:
+//     -XcxShotSeqs=<a,b,...>      replay: hold each of these samples in turn, shoot it, then quit
+//     -XcxShotEvery=<s>           live: one shot every s seconds while the leader is loaded (-XcxShotCount=<n>)
+//   -XcxFrameLog=<file.csv>       live: per frame the time, the sample drawn and its publish time
+//   -XcxSeconds=<s>               quit after s seconds
+//   -XcxMaxFps=<n>                frames a second at most (default 60: the GPU is shared with the game)
+//   -XcxLit                       keep lighting and post-processing (by default both are off: flat colours, no
+//                                 anti-aliasing, motion blur or exposure, so screenshots measure geometry)
+//   -XcxNoText                    no status text
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "XcxBridgeSource.h"
+#include "XcxViewerActor.generated.h"
+
+class UCameraComponent;
+class UStaticMeshComponent;
+class UMaterialInstanceDynamic;
+
+UCLASS()
+class XCXBRIDGEVIEWER_API AXcxViewerActor : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	AXcxViewerActor();
+
+	// The landmarks, as offsets in XCX metres from the anchor (the leader's position when the scene began), and their
+	// colours. tools/xcx_viewer.py has the same table: +x red, -x green (the left/right pair), +y blue, +z yellow.
+	static constexpr int32 NumLandmarks = 4;
+	static const FVector3f LandmarkOffsets[NumLandmarks];
+	static const FLinearColor LandmarkColors[NumLandmarks];
+
+protected:
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+	virtual void Tick(float DeltaSeconds) override;
+
+private:
+	UPROPERTY() TObjectPtr<UCameraComponent> Camera;
+	UPROPERTY() TObjectPtr<USceneComponent> Leader;
+	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> LeaderParts;
+	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Landmarks;
+
+	FXcxBridgeSource Source;
+	FXcxSample Cur;
+	bool bHaveSample = false, bHaveCamera = false, bAnchor = false, bText = true, bLit = false, bViewSet = false;
+	uint64 AnchorSession = 0;
+	uint32 AnchorScene = 0, AnchorPid = 0;
+	FVector3f Anchor = FVector3f::ZeroVector;
+	double StartTime = 0, QuitAfter = 0;
+
+	// screenshots
+	FString ShotDir;
+	TArray<uint64> ShotSeqs;
+	int32 ShotIndex = 0, ShotWait = 0, ShotsTaken = 0, ShotCount = 0;
+	double ShotEvery = 0, NextShot = 0;
+	// frame log
+	FString FrameLogPath;
+	TArray<FString> FrameLog;
+	double NextFlush = 0;
+
+	UStaticMeshComponent* AddPart(const TCHAR* Name, const TCHAR* Mesh, USceneComponent* Parent);
+	void Paint(UStaticMeshComponent* Part, const FLinearColor& Color);
+	void TakeSample(const FXcxSample& S);
+	void SetCamera(const FXcxSample& S);
+	void FindAnchor(const FXcxSample& S);
+	void DrawGrid() const;
+	void ShowStatus(double Now) const;
+	void Shoot(const FString& Name, double Now);
+	void RunShots(double Now);
+	void FlushFrameLog();
+	bool ShadersCompiling();
+	int32 ShaderBusy = 0, FramesSinceAnchor = 0;
+	static uint64 NowNs();
+};

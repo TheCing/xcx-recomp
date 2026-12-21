@@ -76,3 +76,10 @@ desktop.ini
 
 # Agent task worktrees (tools/worktree.py)
 /.worktrees/
+
+# Unreal's output, should the viewer plugin (unreal/XcxBridgeViewer) ever be built in place; tools/xcx_viewer.py
+# copies its source into a host project outside the repository and builds it there.
+/unreal/**/Binaries/
+/unreal/**/Intermediate/
+/unreal/**/Saved/
+/unreal/**/DerivedDataCache/

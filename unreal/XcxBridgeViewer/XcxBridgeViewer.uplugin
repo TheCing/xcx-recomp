@@ -1,0 +1,17 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "XCX Bridge Viewer",
+	"Description": "Shows the camera and party leader of a running XCX recompilation (or an .xbr recording) as a grid, a capsule and landmarks, for checking that the two views agree. See docs/xcx-unreal-bridge.md.",
+	"Category": "Other",
+	"CanContainContent": false,
+	"Modules": [
+		{
+			"Name": "XcxBridgeViewer",
+			"Type": "Runtime",
+			"LoadingPhase": "Default",
+			"PlatformAllowList": [ "Win64" ]
+		}
+	]
+}
