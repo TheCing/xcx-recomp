@@ -6,6 +6,9 @@
 	"Description": "Shows the camera and party leader of a running XCX recompilation (or an .xbr recording) as a grid, a capsule and landmarks, for checking that the two views agree. See docs/xcx-unreal-bridge.md.",
 	"Category": "Other",
 	"CanContainContent": false,
+	"Plugins": [
+		{ "Name": "ProceduralMeshComponent", "Enabled": true }
+	],
 	"Modules": [
 		{
 			"Name": "XcxBridgeViewer",

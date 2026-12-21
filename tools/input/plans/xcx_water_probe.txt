@@ -1,0 +1,23 @@
+# Where the water is (docs/xcx-unreal-bridge.md, "The shoreline sample"): the party warped into the shallow water by the
+# beach south-west of the start, then out over the sea east of it, where the collision files hold no ground but the
+# sea-wide plane, at two spots, each held long enough for the game to settle the leader. With XCX_BRIDGE_RECORD the
+# recording holds the leader's height there: a swimmer floats at the same height at all three, -80.988, 0.988 below
+# the plane at -80 that is the water's surface.
+#   python tools/run_game.py <build> --plan tools/input/plans/xcx_water_probe.txt --fast-title \
+#       --env XCX_BRIDGE_RECORD=<absolute folder> --env XCX_AUDIO=none --env XCX_VOLUME=0
+title Water probe
+nomenu
+world 20
+pos ready
+step beach In the shallows by the beach
+warp -1300,-60,4400 @90
+wait 600
+pos beach
+step sea1 Out at sea
+warp -700,-70,4400 @90
+wait 900
+pos sea1
+step sea2 Farther out at sea
+warp -500,-70,4700 @90
+wait 900
+pos sea2

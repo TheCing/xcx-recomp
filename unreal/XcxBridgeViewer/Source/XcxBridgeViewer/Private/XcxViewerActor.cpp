@@ -13,6 +13,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "ProceduralMeshComponent.h"
 #include "ShaderCompiler.h"
 #include "UObject/ConstructorHelpers.h"
 #include "UnrealClient.h"
@@ -24,6 +25,9 @@ const FVector3f AXcxViewerActor::LandmarkOffsets[NumLandmarks] = {
 	{3, 0, 0}, {-3, 0, 0}, {0, 2.5f, 0}, {0, 0, 3}};
 const FLinearColor AXcxViewerActor::LandmarkColors[NumLandmarks] = {
 	{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {1, 1, 0}};
+// sand, grey stone, sea: apart from each other and from the capsule's and the landmarks' colours
+const FLinearColor AXcxViewerActor::SampleColors[3] = {
+	{0.75f, 0.62f, 0.35f}, {0.25f, 0.25f, 0.25f}, {0.0f, 0.18f, 0.35f}};
 
 namespace
 {
@@ -89,7 +93,7 @@ UStaticMeshComponent* AXcxViewerActor::AddPart(const TCHAR* Name, const TCHAR* M
 	return C;
 }
 
-void AXcxViewerActor::Paint(UStaticMeshComponent* Part, const FLinearColor& Color)
+void AXcxViewerActor::Paint(UMeshComponent* Part, const FLinearColor& Color, int32 Section)
 {
 	// The basic shapes come with the engine's default material, which has no colour; BasicShapeMaterial's "Color"
 	// parameter is its base colour.
@@ -103,7 +107,7 @@ void AXcxViewerActor::Paint(UStaticMeshComponent* Part, const FLinearColor& Colo
 	if (UMaterialInstanceDynamic* M = UMaterialInstanceDynamic::Create(Shape, this))
 	{
 		M->SetVectorParameterValue(TEXT("Color"), Color);
-		Part->SetMaterial(0, M);
+		Part->SetMaterial(Section, M);
 	}
 }
 
@@ -175,6 +179,11 @@ void AXcxViewerActor::BeginPlay()
 	float MaxFps = 60;
 	FParse::Value(Cmd, TEXT("XcxMaxFps="), MaxFps);
 	if (GEngine && MaxFps > 0) GEngine->SetMaxFPS(MaxFps);
+	FString SamplePath;
+	if (FParse::Value(Cmd, TEXT("XcxSample="), SamplePath) && !LoadSample(SamplePath))
+	{
+		UE_LOG(LogTemp, Error, TEXT("xcx viewer: no sample drawn from %s"), *SamplePath);
+	}
 	FParse::Value(Cmd, TEXT("XcxFrameLog="), FrameLogPath);
 	if (!FrameLogPath.IsEmpty())
 		FFileHelper::SaveStringToFile(TEXT("tick_ns,seq,publish_ns,update,frame\n"), *FrameLogPath);
@@ -220,8 +229,14 @@ void AXcxViewerActor::Tick(float DeltaSeconds)
 	const bool bLoaded = bHaveSample && Cur.Has(XBR_LOADED);
 	const bool bShowLeader = !bGone && bLoaded && Cur.Has(XBR_LEADER);
 	Leader->SetHiddenInGame(!bShowLeader, true);
-	for (UStaticMeshComponent* L : Landmarks) L->SetHiddenInGame(!(bAnchor && bLoaded && !bGone));
-	if (bAnchor && bLoaded && !bGone) DrawGrid();
+	const bool bMarkers = bAnchor && bLoaded && !bGone && !Sample;
+	for (UStaticMeshComponent* L : Landmarks) L->SetHiddenInGame(!bMarkers);
+	if (bMarkers) DrawGrid();
+	if (Sample)
+	{
+		const bool bShow = bLoaded && !bGone;
+		if (bShow != bSampleShown) Sample->SetHiddenInGame(!bShow), bSampleShown = bShow, FramesSinceAnchor = 0;
+	}
 	ShowStatus(Now);
 
 	if (!FrameLogPath.IsEmpty() && bHaveSample && State == FXcxBridgeSource::EState::Live)
@@ -244,6 +259,55 @@ void AXcxViewerActor::Tick(float DeltaSeconds)
 		FlushFrameLog();
 		FPlatformMisc::RequestExit(false);
 	}
+}
+
+bool AXcxViewerActor::LoadSample(const FString& Path)
+{
+	// tools/xcx_shoreline.py writes it: "XSM1", u32 version 1, f32 sea height, u32 parts; per part u32 kind (0 ground,
+	// 1 rock, 2 water), u32 triangles, 9 f32 a triangle (XCX metres).
+	TArray<uint8> B;
+	if (!FFileHelper::LoadFileToArray(B, *Path)) return false;
+	int64 O = 0;
+	auto U32 = [&](uint32& V) { if (O + 4 > B.Num()) return false; FMemory::Memcpy(&V, B.GetData() + O, 4); O += 4; return true; };
+	auto F32 = [&](float& V) { if (O + 4 > B.Num()) return false; FMemory::Memcpy(&V, B.GetData() + O, 4); O += 4; return true; };
+	uint32 Version = 0, Parts = 0;
+	float Sea = 0;
+	if (B.Num() < 16 || FMemory::Memcmp(B.GetData(), "XSM1", 4) != 0) return false;
+	O = 4;
+	if (!U32(Version) || Version != 1 || !F32(Sea) || !U32(Parts) || Parts > 16) return false;
+	Sample = NewObject<UProceduralMeshComponent>(this, TEXT("Sample"));
+	Sample->SetupAttachment(RootComponent);
+	Sample->RegisterComponent();
+	Sample->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Sample->SetCastShadow(false);
+	int32 Total = 0;
+	for (uint32 P = 0; P < Parts; P++)
+	{
+		uint32 Kind = 0, N = 0;
+		if (!U32(Kind) || !U32(N) || Kind > 2 || O + (int64)N * 36 > B.Num()) return false;
+		TArray<FVector> V;
+		TArray<int32> T;
+		V.Reserve(N * 3);
+		T.Reserve(N * 6);
+		for (uint32 I = 0; I < N; I++)
+		{
+			for (int32 K = 0; K < 3; K++)
+			{
+				float X, Y, Z;
+				F32(X), F32(Y), F32(Z);
+				V.Add(ToUnreal(FVector3f(X, Y, Z)));
+			}
+			// both windings: the change of basis mirrors, and nothing here needs a back face culled
+			const int32 A = I * 3;
+			T.Append({A, A + 1, A + 2, A, A + 2, A + 1});
+		}
+		Sample->CreateMeshSection_LinearColor(P, V, T, {}, {}, {}, {}, false);
+		Paint(Sample, SampleColors[Kind], P);
+		Total += N;
+	}
+	Sample->SetHiddenInGame(true);
+	UE_LOG(LogTemp, Display, TEXT("xcx viewer: sample %s: %d triangles in %u parts, sea at %.3f"), *Path, Total, Parts, Sea);
+	return true;
 }
 
 void AXcxViewerActor::TakeSample(const FXcxSample& S)

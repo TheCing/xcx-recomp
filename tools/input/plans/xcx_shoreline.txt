@@ -1,0 +1,52 @@
+# The shoreline sample (docs/xcx-unreal-bridge.md, "The shoreline sample"): the party on the beach south-west of the
+# start, inside the sample tools/xcx_shoreline.py export --at -1230,4500 --radius 200 makes, seen from one place at two
+# camera angles, then twice warped far away (the game's map jump: fade, load) and back, so the area loads three times.
+# Each view is held still for a few seconds: the viewer's screenshots of it are measured against the game's own.
+#   python tools/run_game.py <build> --plan tools/input/plans/xcx_shoreline.txt --fast-title \
+#       --env XCX_FAKE_PAD=1 --env XCX_BRIDGE_SHARE=1 --env XCX_BRIDGE_RECORD=<absolute folder> \
+#       --env XCX_SHOTS=w0-600:2 --env XCX_SHOTS_FULL=1 --env XCX_SHOTS_DIR=<absolute folder> \
+#       --env XCX_AUDIO=none --env XCX_VOLUME=0
+title Shoreline sample
+nomenu
+world 20
+pos ready
+# Both views are from the dry patch south of the rocks. The game brings the player's Skell along on a map jump and sets
+# it down a few metres from the party, where it can fill the picture; a short warp (no load) leaves it behind. So each
+# visit arrives at the spit 170 m north (the load) and then steps to the viewpoint.
+step a1 Angle A: looking west-north-west at the rocks along the shore
+warp -1225,-60,4640 @0
+wait 120
+warp -1235,-60,4468 @285
+turn @-75 -8
+wait 420
+pos a1
+step b1 Angle B: looking north across the rocks
+warp -1235,-60,4468 @350
+turn @-12 -8
+wait 420
+pos b1
+step away1 Away: the start, a map jump
+warp -705,-40,7221
+wait 300
+step a2 Back after the first load
+warp -1225,-60,4640 @0
+wait 120
+warp -1235,-60,4468 @285
+turn @-75 -8
+wait 420
+pos a2
+step away2 Away again
+warp -705,-40,7221
+wait 300
+step a3 Back after the second load
+warp -1225,-60,4640 @0
+wait 120
+warp -1235,-60,4468 @285
+turn @-75 -8
+wait 420
+pos a3
+step b3 Angle B after the second load
+warp -1235,-60,4468 @350
+turn @-12 -8
+wait 420
+pos b3

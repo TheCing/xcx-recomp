@@ -136,8 +136,12 @@ converted assets, Unreal imports, recordings and cooked output under ignored
 Finding those bindings and placements is an open research task. The model
 container is partly charted already: [facial-hair-mod.md](facial-hair-mod.md) reads
 the Definitive Edition MXMD layout as documented in the MIT-licensed xc3_lib project
-(`xc3_lib/src/mxmd/legacy.rs` and `msrd.rs`). Whether xc3_lib also covers XCX's map
-placements and terrain has not been checked. Copied code keeps its header and gets
+(`xc3_lib/src/mxmd/legacy.rs` and `msrd.rs`). xc3_lib also reads XCX's world map
+(`map/ma9990.wismhd`, version 10011, in `xc3_lib/src/msmd/legacy.rs`, `MsmdV11`), and
+xc3_model turns it into map and prop models with their placements; its collision
+reading is unfinished and it reads nothing about water. Its exporter, xc3_gltf, writes
+the whole world at once. Milestone 4 used the game's collision instead
+([The shoreline sample](#the-shoreline-sample)). Copied code keeps its header and gets
 a row in `THIRD_PARTY_NOTICES.md`.
 
 **One enemy.** Start with a marker for a known local enemy. Give each observed
@@ -384,6 +388,76 @@ Not yet checked:
 - Letterboxed or non-16:9 windows. The viewport rectangle is assumed to fill the target, as it did in every run.
 - Two games at once (host and guest). The viewer follows one process, the first it finds or `-XcxPid`.
 
+## The shoreline sample
+
+Milestone 4: one patch of the world, converted from the user's game files and drawn by the viewer in its place, then
+compared with the game's own pictures. The doc above names Sayram Lake; the sample is the sea beach south-west of the
+start instead (around x −1230, z 4500, zone 1501), which a warp reaches and whose collision was already charted.
+
+**What is drawn.** The game's collision, not its drawn models:
+[xcx_shoreline.py](../tools/xcx_shoreline.py) `export` reads the region collision files `map/mapcoli/*.wihkar` with
+[map_pieces.py](../tools/map_pieces.py) and [havok_mesh.py](../tools/havok_mesh.py) (the layout in
+[map-mods.md](map-mods.md)), places each mesh instance by its rotation, scale and translation, and keeps the triangles
+within a radius: bodies named `ground` as the terrain, `lodNoDoll` and `lodNoInner` as rocks, cliffs and trees. Bodies
+named `wall` are left out; their sections use another layout and decode to nonsense. The file it writes (`.xsm`, made
+from the game's data) goes outside the repository: the host project's `GameData` folder. The viewer loads it with
+`-XcxSample=<file>` as a procedural mesh in three flat colours (sand, grey, sea) and hides the grid and landmark
+spheres while it is shown. For the beach, `--at -1230,4500 --radius 200` gives 311 ground and 7,321 rock triangles.
+The terrain's triangles are large (tens of metres), so a triangle counts when its box reaches into the radius.
+
+**Where the water is.** The collision files have no water body. Three measurements agree on a flat sea at −80:
+- The sea-wide file `ma00a_grd` holds two flat `ground` planes over the whole world, at −80 and −130. The export takes
+  the upper one as the water's surface.
+- A party warped over the open sea ([xcx_water_probe.txt](../tools/input/plans/xcx_water_probe.txt)) dips to −81.52,
+  then floats at exactly −80.988 at three places: a swimmer is held 0.99 m below the surface.
+- Fitted to a game frame of the beach, the collision's contour at height h meets the game's own sand-water edge best
+  at h = −80.05 (median error 0.98 px over 19 points; the contour moves about 30 px per 0.1 m there).
+
+The render-side check, finding a model with a water material through xc3_gltf, has not been done: it exports the whole
+world map, and that run was not made.
+
+**The test.** [xcx_shoreline.txt](../tools/input/plans/xcx_shoreline.txt) loads the beach three times: a map jump to
+the spit at (−1225, 4640), a short warp to the viewpoint (−1235, 4468), two camera angles (A: yaw −75, toward the
+rocks along the shore with the sea behind; B: yaw −12, north across the rocks), then twice a map jump to the start and
+back. The short warp matters: a map jump sets the player's Skell down a few metres from the party, where it filled
+the picture in the first runs; a short warp leaves it behind. The game ran with the bridge shared and recorded and with
+full-size shots every 2 s; the viewer ran live beside it with `-XcxShots`, one shot a second.
+`xcx_shoreline.py measure` pairs each still viewer shot with the game's shot of the same camera and measures:
+
+- the waterline: the first sand row under water, column by column, in both pictures (game by colour, viewer by its
+  flat colours); the median of the differences;
+- rocks: the three largest rocks in the viewer's picture; for each, down each column, the strongest change of colour
+  in the game's picture within 12 rows of the viewer's top edge and of its bottom edge (columns with a character or
+  shadow across the edge are skipped); the median offset of each edge, positive when the game's edge is lower;
+- the feet: the leader's height against the collision under it, in metres and in pixels on screen.
+
+It exits 1 when a waterline, a rock's bottom edge or the feet are off by more than 4 px. Rock tops are reported, not
+checked: a collision shape is a hull around the drawn rock and stands above it in places.
+
+**Results** (1920×1080; the run of the plan above; columns in brackets; rocks as bottom/top in px):
+
+| View | Game frame | Waterline | Rocks | Feet |
+| --- | --- | --- | --- | --- |
+| spit, load 1 | f02089 | 0 (262) | −1/+3.5 | 4 mm below, 1.1 px |
+| A, load 1 | f02325 | 0 (1386) | −1/+7; 0/+2.5 | 4 mm below, 1.0 px |
+| B, load 1 | f02912 | 0 (498) | 0/+3; 0/+7; 0/+1 | 4 mm below, 1.0 px |
+| spit, load 2 | f04201 | 0 (247) | +3/0 | 4 mm below, 1.1 px |
+| A, load 2 | f04436 | 0 (1219) | −1/+7; 0/−1 | 4 mm below, 1.0 px |
+| spit, load 3 | f05724 | 0 (213) | −1/+1 | 4 mm below, 1.1 px |
+| A, load 3 | f05960 | 0 (1177) | −1/+7; 0/0 | 4 mm below, 1.0 px |
+| B, load 3 | f06430 | 0 (519) | 0/+5; –/−2; 0/+4 | 4 mm below, 1.0 px |
+
+The waterline matches to the pixel at both angles and after every load, and the leader stands on the collision ground.
+Rocks meet the sand within 1 px except one small rock at 3 px; their tops sit up to 7 px above the drawn rocks, the same
+after every load. Each reload gave the same numbers within a pixel or two, and the viewer set a new anchor for each
+scene. Angle A shows two rocks, B three.
+
+Not yet checked:
+- Drawn models: the sample is collision only. The game's map and prop models, their materials and the water's own
+  surface model (xc3_lib's map reader) are not converted.
+- Waves: the game's water surface moves; the sample's is a flat plane at −80.
+- Other places: only this beach. Sayram Lake and other water may sit at other heights.
+
 ## Milestones and independent tests
 
 Each row is a milestone: a set of commits on its own branch, tested on its own and merged locally before the next one
@@ -394,7 +468,7 @@ starts. Keep the experiment off by default.
 | 1 | Record camera and leader samples with their source IDs on 2.0.0 ([The recording](#the-recording)). | Compare against world-probe logs while stationary, running, turning and fast travelling. Verify no recording when disabled, no stale scene after load and safe refusal on unsupported builds. |
 | 2 | Add the local snapshot transport and a console reader ([The transport](#the-transport)). | Replay synthetic samples. Stall, disconnect and restart the reader. Check for torn reads, invalid versions and blocked game frames. |
 | 3 | Add the Unreal grid, camera and capsule viewer ([The viewer](#the-viewer)). | Replay a synthetic axis test that includes a left/right landmark pair, so a mirrored basis shows at once, then compare live views. Aim for at most two pixels of static landmark error at 1080p. Measure moving error separately. |
-| 4 | Convert and place one local shoreline sample. | Compare three landmarks, the waterline and player foot contact at two camera angles. Reload the area twice. |
+| 4 | Convert and place one local shoreline sample ([The shoreline sample](#the-shoreline-sample)). | Compare three landmarks, the waterline and player foot contact at two camera angles. Reload the area twice. |
 | 5 | Track one enemy as a proxy. | Follow its marker through combat, despawn and a return visit. Check that a reused handle never revives the old proxy. |
 | 6 | Test a replacement background beneath XCX's UI. | Use a generated test pattern. Verify menus, fades, resizing and immediate fallback with no viewer connected. |
 

@@ -13,6 +13,9 @@
 //   -XcxLit                       keep lighting and post-processing (by default both are off: flat colours, no
 //                                 anti-aliasing, motion blur or exposure, so screenshots measure geometry)
 //   -XcxNoText                    no status text
+//   -XcxSample=<file.xsm>         a patch of the game's collision and its sea (tools/xcx_shoreline.py export), drawn in
+//                                 flat colours at its place in the world: ground, rocks and the water's surface. The
+//                                 grid and the landmark spheres are left out while it is shown.
 #pragma once
 
 #include "CoreMinimal.h"
@@ -23,6 +26,7 @@
 class UCameraComponent;
 class UStaticMeshComponent;
 class UMaterialInstanceDynamic;
+class UProceduralMeshComponent;
 
 UCLASS()
 class XCXBRIDGEVIEWER_API AXcxViewerActor : public AActor
@@ -48,11 +52,15 @@ private:
 	UPROPERTY() TObjectPtr<USceneComponent> Leader;
 	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> LeaderParts;
 	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Landmarks;
+	UPROPERTY() TObjectPtr<UProceduralMeshComponent> Sample;
+
+	// The sample's colours by part (ground, rock, water); tools/xcx_shoreline.py classifies screenshots by them.
+	static const FLinearColor SampleColors[3];
 
 	FXcxBridgeSource Source;
 	FXcxSample Cur;
 	FXcxBridgeSource::EState LastState = FXcxBridgeSource::EState::Failed;
-	bool bHaveSample = false, bHaveCamera = false, bAnchor = false, bText = true, bLit = false, bViewSet = false;
+	bool bSampleShown = false, bHaveSample = false, bHaveCamera = false, bAnchor = false, bText = true, bLit = false, bViewSet = false;
 	uint64 AnchorSession = 0;
 	uint32 AnchorScene = 0, AnchorPid = 0;
 	FVector3f Anchor = FVector3f::ZeroVector;
@@ -69,7 +77,8 @@ private:
 	double NextFlush = 0;
 
 	UStaticMeshComponent* AddPart(const TCHAR* Name, const TCHAR* Mesh, USceneComponent* Parent);
-	void Paint(UStaticMeshComponent* Part, const FLinearColor& Color);
+	void Paint(UMeshComponent* Part, const FLinearColor& Color, int32 Section = 0);
+	bool LoadSample(const FString& Path);
 	void TakeSample(const FXcxSample& S);
 	void SetCamera(const FXcxSample& S);
 	void FindAnchor(const FXcxSample& S);
