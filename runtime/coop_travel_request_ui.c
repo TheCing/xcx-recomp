@@ -29,6 +29,7 @@
    These are the game's own widgets, drawn by the game, as AGENTS.md asks for game screens. */
 #include "coop_travel_request_ui.h"
 #include "coop_map_markers.h"
+#include "coop_native_fast_travel.h"
 #include "cfg.h"
 #include "host.h"
 #include "input.h"
@@ -448,6 +449,8 @@ static void test_tick(Cpu *c, unsigned role) {
     FILE *file = fopen(path, "rb");
     if (!file) return;
     char text[4096]; size_t n = fread(text, 1, sizeof text - 1, file); fclose(file); text[n] = 0;
+    /* Lines left from an earlier run are skipped, as in coop_native_fast_travel.c xcx_native_test_travel_tick. */
+    { static int primed; if (!primed) { primed = 1; handled = xcx_test_travel_newest_serial(text); return; } }
     for (char *line = text; line && *line;) {
         char *end = strchr(line, '\n');
         if (end) *end = 0;

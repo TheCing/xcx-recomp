@@ -41,6 +41,7 @@ static struct ReceiveSlot {
     const char *init_refusal;
     uint64_t close_requested;   /* close_copy: ms the copy's retirement was requested */
     uint64_t close_waiting;     /* close_copy: ms since the copy is gone and its object is still registered */
+    uint64_t travel_wait;       /* own_travel: ms since this game's world went away under the same session */
 } receives[XCX_NATIVE_ENEMY_SLOTS];
 #define receive (receives[xcx_native_enemy_slot()])
 static atomic_flag busy=ATOMIC_FLAG_INIT;
@@ -1039,12 +1040,42 @@ void xcx_native_enemy_receive_release_kept(Cpu *c){
     if(kept)rt_log("native remote enemy: after the session: %u of %u kept references released (their objects are unregistered); %u stay",
         released,kept,kept-released);
 }
+/* This game's own travel (a fast travel, a join's coordinate travel): the session and its controller stay, while
+   the party leader's handle stops resolving during the load and the world comes back with a new leader actor. The
+   world check then quarantined the slot for the rest of the session ("enemy guest master generation"; in a pair run
+   every slot of both games after their first travel), and relaxed_receive_rebind restarts only when the leader's
+   handle number changes, which a travel does not do. Here the slot waits while this game loads and then starts over
+   as that rebind does, except that it keeps the other player's enemy ids: a travel does not replace them, so their
+   copies are made again in the new world. A copy actor that outlived the travel is retired first with the original
+   request (main+0x1ef7e0), as a replacement does. Returns 1 while it handles the slot. */
+static int own_travel(Cpu *c,uint64_t controller){
+    uint64_t a=0;uint32_t h=0,map=0;XcxCoopAreaSnapshot area={0};
+    if(!relaxed_receive() || !receive.initialized || receive.closing || (receive.fault && !receive.world_lost) ||
+       controller!=receive.controller || owner_refusal(c) ||
+       field(field(field(MAIN(0x1e0cc48),0),0x78),0xcf0)!=receive.controller)return 0;
+    static unsigned notes;
+    if(current_master_refusal(&a,&h,&area)) {   /* this game is loading */
+        if(!receive.travel_wait){receive.travel_wait=plat_now_ms()|1;
+            if(notes<8){notes++;rt_log("native remote enemy: slot %u: this game's world went away under the same session (its own travel); the copy waits for the new world",xcx_native_enemy_slot());}}
+        return 1;
+    }
+    if(!rd(MAIN(0x1f97dbc),&map,4))return receive.travel_wait!=0;
+    if(!receive.travel_wait && a==receive.master && h==receive.master_handle && map==receive.map)return 0;   /* the same world: not a travel */
+    uint64_t old=receive.id,actor=receive.actor;int retire=receive.attempted && actor && actor_owned(0);
+    if(retire)(void)call(c,MAIN(0x1ef7e0),1,actor,0,0);
+    if(notes<16){notes++;rt_log("native remote enemy: slot %u: the new world is ready (leader %08x, map %u); copy of %llx starts over%s",
+        xcx_native_enemy_slot(),h,map,(unsigned long long)old,retire?", its old actor's retirement requested (original 1ef7e0)":"");}
+    unsigned enabled=receive.enabled,combat=receive.combat;
+    memset(&receive,0,sizeof receive);receive.enabled=enabled;receive.combat=combat;
+    xcx_native_enemy_slot_bind_id(0);xcx_native_enemy_wire_reset();
+    return 1;
+}
 static int controller_one(Cpu *c,uint64_t controller,unsigned role,int ready,int closing){
     if(!receive.enabled||role!=local_role||receive.retired)return 1;
     if(atomic_flag_test_and_set_explicit(&busy,memory_order_acquire))return 0;
     int quiet=0;if(closing)receive.closing=1;
     if(receive.closing){quiet=close_copy(c);goto done;}
-    if(receive.fault && receive.world_lost && relaxed_receive_rebind(c,controller))goto done;
+    if(receive.fault && receive.world_lost && (own_travel(c,controller) || relaxed_receive_rebind(c,controller)))goto done;
     if(replace_id && relaxed_receive() && !receive.fault && !receive.closing && receive.initialized &&
        controller==receive.controller && world(c) && !receive.dispatching) {
         uint64_t old=receive.id,actor=receive.actor;int retire=receive.attempted && actor && actor_owned(0);
@@ -1070,7 +1101,7 @@ static int controller_one(Cpu *c,uint64_t controller,unsigned role,int ready,int
         receive.initialized=1;
     }
     if(controller!=receive.controller||!world(c)){
-        if(relaxed_receive_rebind(c,controller))goto done;
+        if(own_travel(c,controller) || relaxed_receive_rebind(c,controller))goto done;
         {static unsigned reasons;const char *why=controller!=receive.controller?"another controller":world_refusal(c);
          if(!receive.fault&&reasons<24){reasons++;rt_log("native remote enemy: slot %u world check failed: %s",xcx_native_enemy_slot(),why?why:"(passed again)");}}
         receive.world_lost=1;fail("controller world/session");goto done;

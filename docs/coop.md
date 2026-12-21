@@ -415,6 +415,16 @@ made no actor. In a pair run the host made actors for 4 of the guest's enemies, 
 the host's screen: they stood 450 to 550 m from where the host arrived. The test aid `XCX_TEST_GUEST_NEAR_M`
 (guest) retires the guest's own enemies only that near the host, for a close look.
 
+After a travel of its own a game used to copy none of the other player's enemies for the rest of the session: while
+it loads, its party leader's handle stops resolving, and the copy code's world check quarantined every slot ("enemy
+guest master generation"). Now a slot whose session is unchanged waits for the new world and starts over, keeping the
+other player's enemy ids, so their copies are made again (coop_native_enemy_receive.c own_travel). In a pair run with
+both games travelling, no slot was quarantined, and the host made 9 copies of the guest's enemies after its own
+travel.
+
+The test file (`XCX_TEST_TRAVEL_FILE`) is now read from its end when a game starts: lines left from an earlier run
+are skipped, where before a new game acted on the newest one (both games fast travelled at boot).
+
 ### Request fast travel
 
 A player who picks Fast Travel on the map is asked first, in the game's own choice window: "Fast travel alone, or

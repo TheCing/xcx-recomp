@@ -533,6 +533,15 @@ void xcx_native_fast_travel_tick(Cpu *c,XcxNativeSessionTransport *t,unsigned ro
 static int test_close_stuck;
 int xcx_native_test_close_stuck(void) {return test_close_stuck;}
 #include <stdio.h>
+/* The highest serial of the lines of a test file (a line's first number), 0 when it has none. */
+unsigned long long xcx_test_travel_newest_serial(const char *text) {
+    unsigned long long newest=0,q;
+    for(const char *line=text;line && *line;) {
+        if(sscanf(line,"%llu",&q)==1 && q>newest)newest=q;
+        line=strchr(line,'\n');if(line)line++;
+    }
+    return newest;
+}
 void xcx_native_test_travel_tick(Cpu *c,unsigned role) {
     static const char *path;static int looked;static uint64_t last_ms;static unsigned long long handled;
     if(!looked){looked=1;path=cfg_get("XCX_TEST_TRAVEL_FILE");
@@ -546,6 +555,10 @@ void xcx_native_test_travel_tick(Cpu *c,unsigned role) {
             rt_log("native test travel: TEST AID role %u scene type %u after request %llu",role,type,handled);}}
     FILE *file=fopen(path,"rb");if(!file)return;
     char text[4096];size_t n=fread(text,1,sizeof text-1,file);fclose(file);text[n]=0;
+    /* Lines already in the file when this game first reads it were for an earlier run: a new game skips them
+       instead of acting on the newest (a pair run's games both fast travelled at boot to the last "jump"). */
+    {static int primed;if(!primed){primed=1;handled=xcx_test_travel_newest_serial(text);
+        if(handled)rt_log("native test travel: TEST AID role %u skips the requests up to %llu left from an earlier run",role,handled);return;}}
     unsigned long long serial=0,best=0;float xyz[3]={0},yaw=0,pick[4]={0};unsigned jump=0;int skell=0;
     for(char *line=text;line && *line;) {
         char *end=strchr(line,'\n');
