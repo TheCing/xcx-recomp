@@ -210,6 +210,12 @@ void AXcxViewerActor::Tick(float DeltaSeconds)
 	if (Source.Tick(Now, S)) TakeSample(S);
 
 	const FXcxBridgeSource::EState State = Source.GetState();
+	if (State != LastState)   // each change of state in the log too: no game, live, stale, replay
+	{
+		UE_LOG(LogTemp, Display, TEXT("xcx viewer: state: %s%s"), *Source.Describe(),
+			bHaveSample ? *FString::Printf(TEXT(" (last sample seq %llu)"), Cur.Seq) : TEXT(""));
+		LastState = State;
+	}
 	const bool bGone = State == FXcxBridgeSource::EState::NoGame || State == FXcxBridgeSource::EState::Stale;
 	const bool bLoaded = bHaveSample && Cur.Has(XBR_LOADED);
 	const bool bShowLeader = !bGone && bLoaded && Cur.Has(XBR_LEADER);

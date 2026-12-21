@@ -1,5 +1,6 @@
 # The Unreal viewer's live check (docs/xcx-unreal-bridge.md, "The viewer"): a long stand while the viewer starts and
-# takes still screenshots, then a camera turn and a run while turning, for the moving error.
+# takes still screenshots, then a camera turn and a run while turning, for the moving error, then the game's main
+# menu for 10 s and back (the game goes on publishing there, so the viewer stays live).
 #   python tools/run_game.py <build> --plan tools/input/plans/xcx_viewer_live.txt --fast-title \
 #       --env XCX_BRIDGE_SHARE=1 --env XCX_BRIDGE_RECORD=<absolute folder> --env XCX_SHOTS=w20-400:10 \
 #       --env XCX_SHOTS_FULL=1 --env XCX_SHOTS_DIR=<absolute folder> --env XCX_AUDIO=none --env XCX_VOLUME=0
@@ -24,3 +25,9 @@ pad 0 0 0 0
 step still2 Standing still again
 wait 600
 pos end
+step menu The game's main menu
+button PLUS
+wait 600
+step back Back to the field
+button B
+wait 240

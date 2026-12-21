@@ -51,6 +51,7 @@ private:
 
 	FXcxBridgeSource Source;
 	FXcxSample Cur;
+	FXcxBridgeSource::EState LastState = FXcxBridgeSource::EState::Failed;
 	bool bHaveSample = false, bHaveCamera = false, bAnchor = false, bText = true, bLit = false, bViewSet = false;
 	uint64 AnchorSession = 0;
 	uint32 AnchorScene = 0, AnchorPid = 0;

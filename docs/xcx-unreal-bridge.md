@@ -361,9 +361,9 @@ matrices put them. With a mirrored basis the red and green landmarks would trade
 **Live, beside the game** (one muted game, standing for 70 s, then a camera turn and a run while turning;
 [xcx_viewer_live.txt](../tools/input/plans/xcx_viewer_live.txt)):
 
-- Static error, against the game's matrices: across three runs the still screenshots had a worst error of 0.94 px
-  (75 markers in 35 screenshots), 0.66 px (112 markers in 56) and 0.68 px (54 markers in 27). That is under the
-  2 px aim.
+- Static error, against the game's matrices: across four runs the still screenshots had a worst error of 0.94 px
+  (75 markers in 35 screenshots), 0.66 px (112 markers in 56), 0.68 px (54 markers in 27) and, with the final
+  build, 0.70 px (70 markers in 35). That is under the 2 px aim.
 - Against the game's own picture: one still game frame with the viewer's frame laid over it
   (`xcx_viewer.py overlay`). The capsule wraps the party leader from the feet to the top of the head, and stands
   where the character stands. This check is by eye; no point in the game's picture has a measured position.
@@ -375,9 +375,12 @@ matrices put them. With a mirrored basis the red and green landmarks would trade
 - The game's frame rate with the capped viewer attached: 57.6 fps before the viewer started and 59.6 with it (the
   scene was still settling, as in milestone 2). The game's update rate in the same run was 58.6 and 59.6 a second.
 
+- Stale state: the game's main menu (+) does not stop the samples; the game publishes one an update throughout,
+  with the leader standing where it was. To stop them with the game still running, the run suspended the game's
+  process for 4 s. The viewer said STALE once nothing new had come for 0.5 s, hid the capsule, and was live again
+  on the first sample after the game resumed. Every change of state is also written to the viewer's log.
+
 Not yet checked:
-- The stale state with a live game. The viewer says it when samples stop while the process lives, but no run paused
-  the game long enough to show it.
 - Letterboxed or non-16:9 windows. The viewport rectangle is assumed to fill the target, as it did in every run.
 - Two games at once (host and guest). The viewer follows one process, the first it finds or `-XcxPid`.
 
