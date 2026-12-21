@@ -44,6 +44,8 @@ static void synthetic(uint64_t k, uint8_t out[XBR_SAMPLE_BYTES]) {
     s.target[0] = (uint32_t)k, s.target[1] = (uint32_t)(k >> 32);
     for (int i = 0; i < 3; i++) s.pos[i] = f + 0.5f * (float)i;
     s.facing = f;
+    s.enemy.track = (uint32_t)k, s.enemy.seen = k, s.enemy.hp = (int32_t)(k % 100000);
+    for (int i = 0; i < 3; i++) s.enemy.pos[i] = f - 0.5f * (float)i;
     xbr_encode(&s, out);
 }
 

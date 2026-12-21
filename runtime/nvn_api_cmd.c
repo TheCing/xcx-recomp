@@ -703,12 +703,12 @@ static int ui_readable(uint64_t a, uint64_t n) {
 
 // XCX_DRAW_CALLERS (test_draw.c), behind TEST_HOOKS_ON() at each draw call below: a draw the mode tallies goes to the
 // table with its return address and the two above it on the guest's frame-pointer chain, read with ui_readable's cache.
-// Mode 1 tallies instanced draws only; 2 also single and indirect draws (inst 1 and -1). ui_readable takes a 64 KiB page
+// Mode 1 tallies instanced draws only; 2 and 3 also single and indirect draws (inst 1 and -1). ui_readable takes a 64 KiB page
 // as readable once 16 bytes of it were: a guest stack is committed whole. Kept out of line, so a draw call idle pays
 // only the branch before it.
 __attribute__((noinline, cold))
 static void draw_caller(const Cpu *c, int32_t count, int32_t inst) {
-    if (!inst || (g_test_draw_callers != 2 && (inst == 1 || inst < 0))) return;
+    if (!inst || (g_test_draw_callers == 1 && (inst == 1 || inst < 0))) return;
     uint64_t a[3] = {c->x[30], 0, 0}, fp = c->x[29];
     for (int k = 1; k < 3 && fp && !(fp & 7) && ui_readable(fp, 16); k++) {
         uint64_t next = *(uint64_t *)(uintptr_t)fp;

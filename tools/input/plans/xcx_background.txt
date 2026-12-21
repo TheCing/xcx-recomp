@@ -1,0 +1,63 @@
+# Milestone 6 of docs/xcx-unreal-bridge.md, "A background under the interface": with XCX_BRIDGE_BACKGROUND=pattern the
+# game draws a test pattern where its 3D scene goes (runtime/vk_background.c). The plan goes through the screens a
+# player sees over the scene and shoots each one; tools/xcx_background_check.py then says per picture whether it is the
+# pattern alone, the pattern under the interface, under a fade, or the game's own picture.
+# Steps: the field HUD, with and without the interface (hideui); the main menu (+), closed again; the battle palette
+# (R targets the nearest enemy, A draws the weapons: the fake pad's A is the game's confirm, B its cancel); a smaller
+# window and back; each upscaler (bilinear, DLSS, back to FSR); a map jump (fade and load, in the XCX_SHOTS series).
+# Render scale 100 takes another path into the window image (resolution.c scene_scale): run the plan a second time with
+# --env XCX_RENDER_SCALE=100.
+#   python tools/run_game.py <build> --plan tools/input/plans/xcx_background.txt --fast-title \
+#       --env XCX_FAKE_PAD=1 --env XCX_BRIDGE_BACKGROUND=pattern \
+#       --env XCX_SHOTS=w0-900:0.5 --env XCX_SHOTS_FULL=1 --env XCX_SHOTS_DIR=<absolute folder> \
+#       --env XCX_AUDIO=none --env XCX_VOLUME=0
+#   python tools/xcx_background_check.py <run folder> <shots folder>
+title Background pattern
+nomenu
+world 20
+pos ready
+step field The field: HUD over the pattern, then without the interface
+warp -1796,-37,5976 @90
+wait 120
+warp -1556,-40,5976 @0
+wait 180
+shot field
+hideui on
+shot field-noui
+hideui off
+wait 30
+step menu The main menu (+), and closed again (B)
+button PLUS
+wait 120
+shot menu
+button B
+wait 120
+shot menu-closed
+step battle The battle palette over the pattern, and the weapons drawn (A)
+button R
+wait 90
+shot palette
+button A
+wait 120
+shot weapons-drawn
+step window A smaller window, and back
+set WINDOW_SIZE=1280x720
+wait 180
+shot window-1280
+set WINDOW_SIZE=1920x1080
+wait 180
+shot window-1920
+step upscaler Each upscaler: bilinear, DLSS, and back to FSR
+set UPSCALER=bilinear
+wait 120
+shot bilinear
+set UPSCALER=dlss
+wait 180
+shot dlss
+set UPSCALER=fsr
+wait 120
+shot fsr
+step load A map jump: the fade out, the load and the fade in (in the XCX_SHOTS series)
+warp -705,-40,7221
+wait 300
+shot after-load

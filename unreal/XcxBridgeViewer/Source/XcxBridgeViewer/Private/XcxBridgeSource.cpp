@@ -55,7 +55,10 @@ bool FXcxBridgeSource::OpenReplay(const FString& Path, double InRate)
 		State = EState::Failed;
 		return false;
 	}
-	for (int32 Off = 0; Off + (int32)XBR_SAMPLE_BYTES <= Data.Num(); Off += XBR_SAMPLE_BYTES)
+	// Every sample of a recording has the size its first one gives (version 2, or 1 from an older game).
+	const int32 Stride = Data.Num() >= 8 && Get<uint16>(Data.GetData(), XBR_OFF_BYTES) == XBR_LEADER_ONLY_BYTES
+		? (int32)XBR_LEADER_ONLY_BYTES : (int32)XBR_SAMPLE_BYTES;
+	for (int32 Off = 0; Off + Stride <= Data.Num(); Off += Stride)
 	{
 		FXcxSample S;
 		if (!S.Parse(Data.GetData() + Off, Error))

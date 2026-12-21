@@ -2346,6 +2346,9 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart, uint32
             return 0;   // XCX_HIDE_UI
     }
     if (vk_lines_on) vk_lines_draw(ex);   // Target lines: under the game's interface (vk_lines.c)
+    // The bridge's test pattern in place of the scene (vk_background.c); after vk_lines_draw, which must see the
+    // scene's draw to find where the interface begins.
+    if (vk_background_on && vk_background_draw(ex)) return 0;
     int fx_ovr = 0;   // the Effects rows: a c3 copy bound for this draw (Bloom's, the lighting's floor)
     VkDescriptorBufferInfo fx_info = {0};
     if (has_fs) {
@@ -3447,6 +3450,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     if (d->itype < 0 || d->itype > 2) return warn_once(W_INDEX, "index type %d is unknown: draw skipped", d->itype);
     int restart = restart_for(ex, d->prim, d->itype);
     uint32_t inst = d->instances > 0 ? (uint32_t)d->instances : 1;
+    if (vk_dump_armed) vk_dump_note_index(d->ibuf, d->itype, d->base_vertex);
     if (d->count <= 0 || !prepare_draw(ex, d->prim, d->count, restart, inst, 0)) return;
     vk_exec_frame.draws++;
     uint64_t bytes = (uint64_t)d->count * isize[d->itype];

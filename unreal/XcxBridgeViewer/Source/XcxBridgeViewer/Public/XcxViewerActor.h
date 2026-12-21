@@ -1,5 +1,5 @@
 // The viewer (docs/xcx-unreal-bridge.md, "The viewer"): moves a camera and a leader capsule from each bridge sample,
-// and draws a ground grid and four landmarks around the place the leader stood when the scene began. Says on screen
+// shows the enemy the recorder follows (an orange sphere 2 m above its feet, one proxy per track), and draws a ground grid and four landmarks around the place the leader stood when the scene began. Says on screen
 // when no game is connected, when samples stop (stale) and while the game loads. Command-line options:
 //
 //   -XcxPid=<pid>                 live from that process (default: the first xcx.exe with a block)
@@ -13,6 +13,12 @@
 //   -XcxLit                       keep lighting and post-processing (by default both are off: flat colours, no
 //                                 anti-aliasing, motion blur or exposure, so screenshots measure geometry)
 //   -XcxNoText                    no status text
+//   -XcxSample=<file.xsm>         a patch of the game's collision and its sea (tools/xcx_shoreline.py export), drawn in
+//                                 flat colours at its place in the world: ground, rocks, the sea's surface and the
+//                                 dark sea floor under it. The grid and the landmark spheres are left out while it is
+//                                 shown.
+//   -XcxSea=<dir>                 draw the sample's sea surface with the game's own water shader instead of a flat
+//                                 colour (XcxSea.h; tools/xcx_shoreline.py sea makes the folder)
 #pragma once
 
 #include "CoreMinimal.h"
@@ -23,6 +29,9 @@
 class UCameraComponent;
 class UStaticMeshComponent;
 class UMaterialInstanceDynamic;
+class UProceduralMeshComponent;
+class UMaterialInterface;
+class UTexture;
 
 UCLASS()
 class XCXBRIDGEVIEWER_API AXcxViewerActor : public AActor
@@ -48,11 +57,29 @@ private:
 	UPROPERTY() TObjectPtr<USceneComponent> Leader;
 	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> LeaderParts;
 	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Landmarks;
+	UPROPERTY() TObjectPtr<UProceduralMeshComponent> Sample;
+
+	// The followed enemy's proxy: made for one track and removed when that track ends or another begins, so nothing
+	// of an old track (a reused handle) carries over. EnemyLook is the colour it has: 0 none yet, 1 observed, 2 not
+	// observed in this sample (its last observation), 3 depleted.
+	UPROPERTY() TObjectPtr<UStaticMesh> SphereMesh;
+	UPROPERTY() TObjectPtr<UStaticMeshComponent> Enemy;
+	uint32 EnemyTrack = 0;
+	int32 EnemyLook = 0;
+
+	// The game's sea material and its textures (-XcxSea), and the colour of the sea floor it gives.
+	UPROPERTY() TObjectPtr<UMaterialInterface> SeaMaterial;
+	UPROPERTY() TArray<TObjectPtr<UTexture>> SeaTextures;
+	FLinearColor SeaFloor = FLinearColor::Black;
+
+	// The sample's colours by part (ground, rock, sea surface, sea floor); tools/xcx_shoreline.py classifies
+	// screenshots by the first three.
+	static const FLinearColor SampleColors[4];
 
 	FXcxBridgeSource Source;
 	FXcxSample Cur;
 	FXcxBridgeSource::EState LastState = FXcxBridgeSource::EState::Failed;
-	bool bHaveSample = false, bHaveCamera = false, bAnchor = false, bText = true, bLit = false, bViewSet = false;
+	bool bSampleShown = false, bHaveSample = false, bHaveCamera = false, bAnchor = false, bText = true, bLit = false, bViewSet = false;
 	uint64 AnchorSession = 0;
 	uint32 AnchorScene = 0, AnchorPid = 0;
 	FVector3f Anchor = FVector3f::ZeroVector;
@@ -69,11 +96,13 @@ private:
 	double NextFlush = 0;
 
 	UStaticMeshComponent* AddPart(const TCHAR* Name, const TCHAR* Mesh, USceneComponent* Parent);
-	void Paint(UStaticMeshComponent* Part, const FLinearColor& Color);
+	void Paint(UMeshComponent* Part, const FLinearColor& Color, int32 Section = 0);
+	bool LoadSample(const FString& Path);
 	void TakeSample(const FXcxSample& S);
 	void SetCamera(const FXcxSample& S);
 	void FindAnchor(const FXcxSample& S);
 	void DrawGrid() const;
+	void ShowEnemy(bool bShow);
 	void ShowStatus(double Now) const;
 	void Shoot(const FString& Name, double Now);
 	void RunShots(double Now);

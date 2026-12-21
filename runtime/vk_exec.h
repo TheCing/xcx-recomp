@@ -140,6 +140,12 @@ uint8_t *vk_exec_scratch(VkExec *ex, uint64_t size, VkBuffer *buf, VkDeviceSize 
 extern int vk_lines_on;
 void vk_lines_draw(VkExec *ex);
 void vk_lines_frame(VkImage presented);
+// vk_background.c (XCX_BRIDGE_BACKGROUND=pattern): a test pattern in place of the scene's draw into the window image,
+// under the game's interface. vk_background_on: the setting (read at the first present); vk_background_draw: before
+// each draw then, 1 when the pattern took the draw's place (skip it); vk_background_frame: every present, in replay order.
+extern int vk_background_on;
+int vk_background_draw(VkExec *ex);
+void vk_background_frame(VkImage presented);
 // vk_bokeh.c (XCX_BOKEH): far bokeh as the game's scaling pass begins, the projection from the scene draws, per present.
 void vk_bokeh_pass(VkExec *ex);
 void vk_bokeh_draw(VkExec *ex);
@@ -193,6 +199,9 @@ void vk_dump_pass_end(VkExec *ex);       // after vkCmdEndRendering
 // draw's argument address (else 0).
 void vk_dump_draw(VkExec *ex, const VkPipeState *s, VkPipeline p, const VkPipeInfo *info, uint32_t count, uint32_t inst,
                   uint64_t ind);
+// Before an indexed draw's binds (op_draw_idx): its index buffer, index type (NVN_INDEX_TYPE_*) and base vertex, which
+// the entry vk_dump_draw starts for that draw lists with its vertex input. Other draws list no index buffer.
+void vk_dump_note_index(uint64_t ibuf, int itype, int base_vertex);
 // The FNV-1a hash and length of a program's guest code for one NVN stage (vk_exec_draw.c), the hash the Effects rows
 // match draws by: it stays when our shader translation changes. 0 when the program has no such stage.
 int vk_exec_guest_hash(const prog_t *p, int nvn_stage, uint64_t *h, uint32_t *len);

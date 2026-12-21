@@ -13,9 +13,11 @@
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "ProceduralMeshComponent.h"
 #include "ShaderCompiler.h"
 #include "UObject/ConstructorHelpers.h"
 #include "UnrealClient.h"
+#include "XcxSea.h"
 #include "XcxViewerSubsystem.h"
 
 using namespace XcxBridge;
@@ -24,6 +26,9 @@ const FVector3f AXcxViewerActor::LandmarkOffsets[NumLandmarks] = {
 	{3, 0, 0}, {-3, 0, 0}, {0, 2.5f, 0}, {0, 0, 3}};
 const FLinearColor AXcxViewerActor::LandmarkColors[NumLandmarks] = {
 	{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {1, 1, 0}};
+// sand, grey stone, sea, sea floor: apart from each other and from the capsule's and the landmarks' colours
+const FLinearColor AXcxViewerActor::SampleColors[4] = {
+	{0.75f, 0.62f, 0.35f}, {0.25f, 0.25f, 0.25f}, {0.0f, 0.18f, 0.35f}, {0.0f, 0.02f, 0.05f}};
 
 namespace
 {
@@ -31,6 +36,11 @@ namespace
 	const FLinearColor NoseColor(0, 1, 1);      // cyan: 0.6 m in front of the leader at 1.2 m, shows the facing
 	constexpr float LandmarkRadius = 0.2f, CapsuleRadius = 0.35f, CapsuleHeight = 1.8f, NoseRadius = 0.1f;
 	constexpr float NoseAhead = 0.6f, NoseHeight = 1.2f;
+	// The enemy's sphere (tools/xcx_viewer.py ENEMY_HEAD; ORANGE_GREEN tells it from red by hue): orange while observed and alive, dark while
+	// only its last observation is known, grey once depleted. The dim colours fail the measured orange on purpose:
+	// tools/xcx_viewer.py measures only the observed case.
+	const FLinearColor EnemyColors[4] = {{0, 0, 0}, {1, 0.2f, 0}, {0.3f, 0.06f, 0}, {0.3f, 0.3f, 0.3f}};
+	constexpr float EnemyHead = 2.0f, EnemyRadius = 0.3f;
 
 	FString Fmt3(const FVector3f& V) { return FString::Printf(TEXT("%.3f %.3f %.3f"), V.X, V.Y, V.Z); }
 }
@@ -64,6 +74,8 @@ AXcxViewerActor::AXcxViewerActor()
 	UStaticMeshComponent* Nose = AddPart(TEXT("Nose"), TEXT("/Engine/BasicShapes/Sphere.Sphere"), Leader);
 	Nose->SetRelativeLocation(FVector(NoseAhead * 100, 0, NoseHeight * 100));
 	Nose->SetRelativeScale3D(FVector(2 * NoseRadius));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> Sphere(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	if (Sphere.Succeeded()) SphereMesh = Sphere.Object;
 	for (int32 I = 0; I < NumLandmarks; I++)
 	{
 		UStaticMeshComponent* L = AddPart(*FString::Printf(TEXT("Landmark%d"), I), TEXT("/Engine/BasicShapes/Sphere.Sphere"), RootComponent);
@@ -89,7 +101,7 @@ UStaticMeshComponent* AXcxViewerActor::AddPart(const TCHAR* Name, const TCHAR* M
 	return C;
 }
 
-void AXcxViewerActor::Paint(UStaticMeshComponent* Part, const FLinearColor& Color)
+void AXcxViewerActor::Paint(UMeshComponent* Part, const FLinearColor& Color, int32 Section)
 {
 	// The basic shapes come with the engine's default material, which has no colour; BasicShapeMaterial's "Color"
 	// parameter is its base colour.
@@ -103,7 +115,7 @@ void AXcxViewerActor::Paint(UStaticMeshComponent* Part, const FLinearColor& Colo
 	if (UMaterialInstanceDynamic* M = UMaterialInstanceDynamic::Create(Shape, this))
 	{
 		M->SetVectorParameterValue(TEXT("Color"), Color);
-		Part->SetMaterial(0, M);
+		Part->SetMaterial(Section, M);
 	}
 }
 
@@ -175,6 +187,27 @@ void AXcxViewerActor::BeginPlay()
 	float MaxFps = 60;
 	FParse::Value(Cmd, TEXT("XcxMaxFps="), MaxFps);
 	if (GEngine && MaxFps > 0) GEngine->SetMaxFPS(MaxFps);
+	FString SeaDir;
+	if (FParse::Value(Cmd, TEXT("XcxSea="), SeaDir))
+	{
+		XcxSea::FResult Sea = XcxSea::Build(this, SeaDir);
+		if (Sea.Material)
+		{
+			SeaMaterial = Sea.Material;
+			SeaTextures.Append(Sea.Textures);
+			SeaFloor = Sea.Deep;
+			UE_LOG(LogTemp, Display, TEXT("xcx viewer: the game's sea material from %s"), *SeaDir);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Error, TEXT("xcx viewer: no sea material: %s"), *Sea.Error);
+		}
+	}
+	FString SamplePath;
+	if (FParse::Value(Cmd, TEXT("XcxSample="), SamplePath) && !LoadSample(SamplePath))
+	{
+		UE_LOG(LogTemp, Error, TEXT("xcx viewer: no sample drawn from %s"), *SamplePath);
+	}
 	FParse::Value(Cmd, TEXT("XcxFrameLog="), FrameLogPath);
 	if (!FrameLogPath.IsEmpty())
 		FFileHelper::SaveStringToFile(TEXT("tick_ns,seq,publish_ns,update,frame\n"), *FrameLogPath);
@@ -220,8 +253,15 @@ void AXcxViewerActor::Tick(float DeltaSeconds)
 	const bool bLoaded = bHaveSample && Cur.Has(XBR_LOADED);
 	const bool bShowLeader = !bGone && bLoaded && Cur.Has(XBR_LEADER);
 	Leader->SetHiddenInGame(!bShowLeader, true);
-	for (UStaticMeshComponent* L : Landmarks) L->SetHiddenInGame(!(bAnchor && bLoaded && !bGone));
-	if (bAnchor && bLoaded && !bGone) DrawGrid();
+	const bool bMarkers = bAnchor && bLoaded && !bGone && !Sample;
+	for (UStaticMeshComponent* L : Landmarks) L->SetHiddenInGame(!bMarkers);
+	if (bMarkers) DrawGrid();
+	ShowEnemy(!bGone && bLoaded);
+	if (Sample)
+	{
+		const bool bShow = bLoaded && !bGone;
+		if (bShow != bSampleShown) Sample->SetHiddenInGame(!bShow), bSampleShown = bShow, FramesSinceAnchor = 0;
+	}
 	ShowStatus(Now);
 
 	if (!FrameLogPath.IsEmpty() && bHaveSample && State == FXcxBridgeSource::EState::Live)
@@ -244,6 +284,58 @@ void AXcxViewerActor::Tick(float DeltaSeconds)
 		FlushFrameLog();
 		FPlatformMisc::RequestExit(false);
 	}
+}
+
+bool AXcxViewerActor::LoadSample(const FString& Path)
+{
+	// tools/xcx_shoreline.py writes it: "XSM1", u32 version 1, f32 sea height, u32 parts; per part u32 kind (0 ground,
+	// 1 rock, 2 sea surface, 3 sea floor), u32 triangles, 9 f32 a triangle (XCX metres).
+	TArray<uint8> B;
+	if (!FFileHelper::LoadFileToArray(B, *Path)) return false;
+	int64 O = 0;
+	auto U32 = [&](uint32& V) { if (O + 4 > B.Num()) return false; FMemory::Memcpy(&V, B.GetData() + O, 4); O += 4; return true; };
+	auto F32 = [&](float& V) { if (O + 4 > B.Num()) return false; FMemory::Memcpy(&V, B.GetData() + O, 4); O += 4; return true; };
+	uint32 Version = 0, Parts = 0;
+	float Sea = 0;
+	if (B.Num() < 16 || FMemory::Memcmp(B.GetData(), "XSM1", 4) != 0) return false;
+	O = 4;
+	if (!U32(Version) || Version != 1 || !F32(Sea) || !U32(Parts) || Parts > 16) return false;
+	Sample = NewObject<UProceduralMeshComponent>(this, TEXT("Sample"));
+	Sample->SetupAttachment(RootComponent);
+	Sample->RegisterComponent();
+	Sample->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Sample->SetCastShadow(false);
+	int32 Total = 0;
+	for (uint32 P = 0; P < Parts; P++)
+	{
+		uint32 Kind = 0, N = 0;
+		if (!U32(Kind) || !U32(N) || Kind > 3 || O + (int64)N * 36 > B.Num()) return false;
+		TArray<FVector> V;
+		TArray<int32> T;
+		V.Reserve(N * 3);
+		T.Reserve(N * 6);
+		for (uint32 I = 0; I < N; I++)
+		{
+			for (int32 K = 0; K < 3; K++)
+			{
+				float X, Y, Z;
+				F32(X), F32(Y), F32(Z);
+				V.Add(ToUnreal(FVector3f(X, Y, Z)));
+			}
+			// both windings: the change of basis mirrors, and nothing here needs a back face culled
+			const int32 A = I * 3;
+			T.Append({A, A + 1, A + 2, A, A + 2, A + 1});
+		}
+		Sample->CreateMeshSection_LinearColor(P, V, T, {}, {}, {}, {}, false);
+		if (Kind == 2 && SeaMaterial)
+			Sample->SetMaterial(P, SeaMaterial);
+		else
+			Paint(Sample, Kind == 3 && SeaMaterial ? SeaFloor : SampleColors[Kind], P);
+		Total += N;
+	}
+	Sample->SetHiddenInGame(true);
+	UE_LOG(LogTemp, Display, TEXT("xcx viewer: sample %s: %d triangles in %u parts, sea at %.3f"), *Path, Total, Parts, Sea);
+	return true;
 }
 
 void AXcxViewerActor::TakeSample(const FXcxSample& S)
@@ -313,6 +405,45 @@ void AXcxViewerActor::SetCamera(const FXcxSample& S)
 	bHaveCamera = true;
 }
 
+void AXcxViewerActor::ShowEnemy(bool bShow)
+{
+	// The track the current sample follows; none in its last sample (gone), so the proxy goes with it.
+	const uint32 Track = bHaveSample && Cur.EnemyTrack && !Cur.EnemyHas(XBE_GONE) ? Cur.EnemyTrack : 0;
+	if (Track != EnemyTrack)
+	{
+		if (Enemy)
+		{
+			UE_LOG(LogTemp, Display, TEXT("xcx viewer: enemy track %u: proxy removed (seq %llu)"), EnemyTrack, Cur.Seq);
+			Enemy->DestroyComponent();
+			Enemy = nullptr;
+		}
+		EnemyTrack = Track;
+		EnemyLook = 0;
+		if (Track)
+		{
+			Enemy = NewObject<UStaticMeshComponent>(this, *FString::Printf(TEXT("EnemyTrack%u"), Track));
+			Enemy->SetupAttachment(RootComponent);
+			Enemy->SetUsingAbsoluteLocation(true);
+			Enemy->SetStaticMesh(SphereMesh);
+			Enemy->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Enemy->SetCastShadow(false);
+			Enemy->SetRelativeScale3D(FVector(2 * EnemyRadius));
+			Enemy->RegisterComponent();
+			UE_LOG(LogTemp, Display, TEXT("xcx viewer: enemy track %u: proxy made (seq %llu, handle %08x)"), Track,
+				Cur.Seq, Cur.EnemyHandle);
+		}
+	}
+	if (!Enemy) return;
+	const int32 Look = Cur.EnemyHas(XBE_DEPLETED) ? 3 : Cur.EnemyHas(XBE_SEEN) ? 1 : 2;
+	if (Look != EnemyLook) Paint(Enemy, EnemyColors[Look]), EnemyLook = Look;
+	const FVector3f Head = Cur.EnemyPos + FVector3f(0, EnemyHead, 0);
+	Enemy->SetWorldLocation(ToUnreal(Head));
+	Enemy->SetHiddenInGame(!bShow);
+	// A thin line down to its feet, in a dull brown that no measured colour accepts (in the sphere's own orange, its
+	// edges passed as red and pulled the red landmark's centroid off by up to 60 px).
+	if (bShow) DrawDebugLine(GetWorld(), ToUnreal(Cur.EnemyPos), ToUnreal(Head), FColor(120, 90, 40), false, -1, 0, 0);
+}
+
 void AXcxViewerActor::DrawGrid() const
 {
 	// 1 m squares over 40 m around the anchor, in the anchor's horizontal plane; every fifth line brighter.
@@ -336,6 +467,7 @@ void AXcxViewerActor::ShowStatus(double Now) const
 	{
 		GEngine->AddOnScreenDebugMessage(9002, 1.f, W, TEXT(""));
 		GEngine->AddOnScreenDebugMessage(9003, 1.f, W, TEXT(""));
+		GEngine->AddOnScreenDebugMessage(9004, 1.f, W, TEXT(""));
 		return;
 	}
 	FString Line = FString::Printf(TEXT("seq %llu  update %llu  frame %llu  scene %u  zone %u  build %s%s"), Cur.Seq,
@@ -346,6 +478,12 @@ void AXcxViewerActor::ShowStatus(double Now) const
 	GEngine->AddOnScreenDebugMessage(9002, 1.f, W, Line);
 	GEngine->AddOnScreenDebugMessage(9003, 1.f, W, FString::Printf(TEXT("leader %s facing %.1f  anchor %s"),
 		*Fmt3(Cur.Pos), Cur.Facing, bAnchor ? *Fmt3(Anchor) : TEXT("none")));
+	const uint32 F = Cur.EnemyFlags;
+	GEngine->AddOnScreenDebugMessage(9004, 1.f, W, Cur.EnemyTrack
+		? FString::Printf(TEXT("enemy track %u  handle %08x  at %s%s%s%s"), Cur.EnemyTrack, Cur.EnemyHandle,
+			*Fmt3(Cur.EnemyPos), F & XBE_SEEN ? TEXT("") : TEXT("  (not seen)"), F & XBE_DEPLETED ? TEXT("  depleted") : TEXT(""),
+			F & XBE_GONE ? TEXT("  gone") : TEXT(""))
+		: FString(TEXT("no enemy followed")));
 }
 
 void AXcxViewerActor::Shoot(const FString& Name, double Now)
@@ -353,7 +491,7 @@ void AXcxViewerActor::Shoot(const FString& Name, double Now)
 	const FString Png = FPaths::ConvertRelativePathToFull(ShotDir / Name + TEXT(".png"));
 	const FString Raw = FPaths::ConvertRelativePathToFull(ShotDir / Name + TEXT(".xbr"));
 	FScreenshotRequest::RequestScreenshot(Png, false, false);
-	FFileHelper::SaveArrayToFile(TArrayView<const uint8>(Cur.Raw, XBR_SAMPLE_BYTES), *Raw);
+	FFileHelper::SaveArrayToFile(TArrayView<const uint8>(Cur.Raw, Cur.Bytes), *Raw);
 	FIntPoint Size(0, 0);
 	if (GEngine && GEngine->GameViewport && GEngine->GameViewport->Viewport) Size = GEngine->GameViewport->Viewport->GetSizeXY();
 	const FString Line = FString::Printf(

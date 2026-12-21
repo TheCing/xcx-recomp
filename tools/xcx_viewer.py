@@ -46,6 +46,7 @@ NAME = 'XcxViewer'
 LANDMARKS = [('red +x', (3.0, 0.0, 0.0), 'red'), ('green -x', (-3.0, 0.0, 0.0), 'green'),
              ('blue +y', (0.0, 2.5, 0.0), 'blue'), ('yellow +z', (0.0, 0.0, 3.0), 'yellow')]
 NOSE_AHEAD, NOSE_HEIGHT = 0.6, 1.2   # the cyan nose: in front of the leader along its facing, above its feet
+ENEMY_HEAD = 2.0   # the orange sphere of the followed enemy's proxy: this far above the enemy's feet
 
 
 # ------------------------------------------------------------------ the game's camera, as the player's image shows it
@@ -75,13 +76,22 @@ def project(s, p, width, height):
     return px * width / tw, py * height / th
 
 
+def enemy_lit(e):
+    """Whether the viewer draws the followed enemy's sphere in full orange: a track, observed in this sample, not
+    depleted and not its last sample (XcxViewerActor.cpp ShowEnemy, which dims the other cases)."""
+    return bool(e and e.track and e.flags & xbr.E_SEEN and not e.flags & (xbr.E_GONE | xbr.E_DEPLETED))
+
+
 def markers(s, anchor):
-    """(name, colour, world point) of what the viewer draws for sample s: the landmarks around the anchor and the
-    leader's nose."""
+    """(name, colour, world point) of what the viewer draws for sample s: the landmarks around the anchor, the
+    leader's nose and, while it is observed and alive, the followed enemy's sphere."""
     out = [(name, colour, tuple(a + o for a, o in zip(anchor, off))) for name, off, colour in LANDMARKS]
     f = math.radians(s.facing)
     out.append(('cyan nose', 'cyan', (s.pos[0] + NOSE_AHEAD * math.sin(f), s.pos[1] + NOSE_HEIGHT,
                                       s.pos[2] + NOSE_AHEAD * math.cos(f))))
+    e = getattr(s, 'enemy', None)
+    if enemy_lit(e):
+        out.append(('orange enemy', 'orange', (e.pos[0], e.pos[1] + ENEMY_HEAD, e.pos[2])))
     return out
 
 
@@ -104,25 +114,27 @@ def perspective(fovy, aspect, near=0.1, far=5000.0, cx=0.0, cy=0.0):
             0.0, 0.0, (far + near) / (near - far), 2 * far * near / (near - far))
 
 
-def encode(**v):
-    """One 232-byte sample (runtime/xcx_bridge_format.h) from field values; the rest zero."""
+def encode(enemy=None, **v):
+    """One sample (runtime/xcx_bridge_format.h) from field values, the enemy's from a dict of its own; the rest zero."""
     b = bytearray(xbr.SAMPLE_BYTES)
     v = dict(magic=xbr.MAGIC, version=xbr.VERSION, bytes=xbr.SAMPLE_BYTES, **v)
-    for name, fmt, off in xbr.FIELDS:
-        if name in v:
-            x = v[name]
-            struct.pack_into(fmt, b, off, *(x if isinstance(x, (tuple, list)) else (x,)))
+    for fields, values in ((xbr.FIELDS, v), (xbr.ENEMY_FIELDS, enemy or {})):
+        for name, fmt, off in fields:
+            if name in values:
+                x = values[name]
+                struct.pack_into(fmt, b, off, *(x if isinstance(x, (tuple, list)) else (x,)))
     return bytes(b)
 
 
 SYNTH_ANCHOR = (120.0, 15.0, -340.0)
 # Four views of the same place: plain; from the left with a rolled camera; from above at a wide angle; an off-centre
 # projection. The leader stands on the anchor facing a different way each time (never away from the camera, so the
-# capsule does not hide its nose).
+# capsule does not hide its nose). An enemy stands near the anchor in three of them: observed, observed, depleted (drawn
+# grey, so not measured); the fourth has none.
 SYNTH_VIEWS = [
-    dict(eye=(2, 3.5, 9), target=(0, 1, 0), up=(0, 1, 0), fovy=45, facing=0),
-    dict(eye=(-6, 2, 7), target=(1, 0.5, -1), up=(0.2, 1, 0), fovy=50, facing=90),
-    dict(eye=(5, 6, 6), target=(0, 0.5, 0), up=(0, 1, 0), fovy=60, facing=45),
+    dict(eye=(2, 3.5, 9), target=(0, 1, 0), up=(0, 1, 0), fovy=45, facing=0, enemy=((-1.5, -0.5, -2), 0)),
+    dict(eye=(-6, 2, 7), target=(1, 0.5, -1), up=(0.2, 1, 0), fovy=50, facing=90, enemy=((2, 0, -2.5), 0)),
+    dict(eye=(5, 6, 6), target=(0, 0.5, 0), up=(0, 1, 0), fovy=60, facing=45, enemy=((-2, 0, 1.5), 1)),
     dict(eye=(1, 2.5, 8), target=(0, 1, 0), up=(0, 1, 0), fovy=40, facing=300, cx=0.08, cy=-0.05),
 ]
 
@@ -134,7 +146,13 @@ def synth_samples(width=1920, height=1080):
     for i, v in enumerate(SYNTH_VIEWS, 1):
         eye = tuple(x + y for x, y in zip(a, v['eye']))
         target = tuple(x + y for x, y in zip(a, v['target']))
-        raw = encode(build=b'synth', session=0x5eed, scene=1, zone=1, flags=flags | (xbr.SCENE_START if i == 1 else 0),
+        enemy = None
+        if 'enemy' in v:
+            off, depleted = v['enemy']
+            enemy = dict(track=1, flags=xbr.E_SEEN | (xbr.E_START if i == 1 else 0) | (xbr.E_DEPLETED if depleted else 0),
+                         handle=0x8e8001d1, data_id=1986, level=10, hp=0 if depleted else 8606, max_hp=8606,
+                         pos=tuple(x + y for x, y in zip(a, off)), seen=i)
+        raw = encode(enemy=enemy, build=b'synth', session=0x5eed, scene=1, zone=1, flags=flags | (xbr.SCENE_START if i == 1 else 0),
                      seq=i, update=i, cam_update=i, frame=i, time_ns=i * 1_000_000_000, cam_time_ns=i * 1_000_000_000,
                      view=look_at(eye, target, v['up']),
                      proj=perspective(v['fovy'], width / height, cx=v.get('cx', 0.0), cy=v.get('cy', 0.0)),
@@ -160,15 +178,26 @@ COLOURS = {   # (channel needs high, channels need low)
     'red': ((0,), (1, 2)), 'green': ((1,), (0, 2)), 'blue': ((2,), (0, 1)),
     'yellow': ((0, 1), (2,)), 'magenta': ((0, 2), (1,)), 'cyan': ((1, 2), (0,)),
 }
+# Orange, the enemy's sphere (linear 1, 0.2, 0: about 255, 124, 0 on screen), is told from red by hue, green over
+# red, which holds at every shade: the sphere's darker rim (some 170, 84, 25) has red's low green but the same ratio,
+# about 0.49, while the red landmark's rim stays near 0.16. So red needs a ratio below RED_GREEN and orange one inside
+# ORANGE_GREEN.
+RED_GREEN = 0.3
+ORANGE_GREEN = (0.35, 0.65)
 
 
 def colour_mask(img, colour, hi=150, lo=90):
+    r, g = img[:, :, 0], img[:, :, 1]
+    if colour == 'orange':
+        return (r > hi) & (g > ORANGE_GREEN[0] * r) & (g < ORANGE_GREEN[1] * r) & (img[:, :, 2] < lo)
     high, low = COLOURS[colour]
     m = np.ones(img.shape[:2], bool)
     for c in high:
         m &= img[:, :, c] > hi
     for c in low:
         m &= img[:, :, c] < lo
+    if colour == 'red':
+        m &= g < RED_GREEN * r
     return m
 
 
