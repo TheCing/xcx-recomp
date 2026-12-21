@@ -149,8 +149,11 @@ void AXcxViewerActor::BeginPlay()
 	if (FParse::Param(Cmd, TEXT("XcxToGame")))
 	{
 		ToGame = MakeShared<FXcxBackgroundOut, ESPMode::ThreadSafe>();
+		FParse::Value(Cmd, TEXT("XcxToGameLog="), ToGame->LogPath);
+		ToGame->bWait = !FParse::Param(Cmd, TEXT("XcxToGameNoWait"));
 		bText = FParse::Param(Cmd, TEXT("XcxText"));   // the status lines would be drawn under the game's interface
 	}
+	FParse::Value(Cmd, TEXT("XcxPredict="), Predict);
 	double Seconds = 0;
 	if (FParse::Value(Cmd, TEXT("XcxSeconds="), Seconds) && Seconds > 0) QuitAfter = StartTime + Seconds;
 	FString Replay;
@@ -289,7 +292,7 @@ void AXcxViewerActor::Tick(float DeltaSeconds)
 	if (ToGame)
 		ToGame->SetFrame(State == FXcxBridgeSource::EState::Live || State == FXcxBridgeSource::EState::Stale
 				? Source.AttachedPid() : 0,
-			Cur.Frame, State == FXcxBridgeSource::EState::Live && bLoaded && bHaveCamera);
+			Cur.Frame, State == FXcxBridgeSource::EState::Live && bLoaded && bHaveCamera, Ahead);
 	if (QuitAfter > 0 && Now > QuitAfter)
 	{
 		FlushFrameLog();
@@ -399,7 +402,38 @@ void AXcxViewerActor::SetCamera(const FXcxSample& S)
 	if (F.IsNearlyZero() || U.IsNearlyZero()) return;
 	// The basis change flips handedness, and that keeps screen right: Unreal's right (up x forward) is the game's
 	// camera right (row 0) carried over.
-	Camera->SetWorldLocationAndRotation(ToUnreal(C), FRotationMatrix::MakeFromXZ(F, U).Rotator());
+	FVector Loc = ToUnreal(C);
+	FQuat Rot = FRotationMatrix::MakeFromXZ(F, U).ToQuat();
+	// Moved ahead: the picture reaches the game some frames after the camera it was drawn with, so the camera goes
+	// that far further along its motion between the last two new cameras (turn and travel per frame, kept up). Measured
+	// on a recording (tools/xcx_background_lag.py --simulate) this leaves a median 1.6 px of the 36 px a turn moves the
+	// scene in two frames. Not across a scene change, a gap of more than four frames or a jump of over 3 m a frame.
+	const bool bNew = !S.Has(XBR_CAM_REPEAT) && (!bPrevCam || S.Frame != PrevCamFrame);
+	if (!bNew && bHaveCamera) return;   // the same camera again: it stays as it was drawn, moved ahead or not
+	const float K = Predict >= 0 ? Predict : ToGame ? ToGame->Lateness() : 0;
+	Ahead = 0;
+	if (bNew && bPrevCam && K > 0 && S.Scene == PrevCamScene && S.Frame > PrevCamFrame && S.Frame - PrevCamFrame <= 4)
+	{
+		const float T = K / (float)(S.Frame - PrevCamFrame);
+		const FVector Step = Loc - PrevCamLoc;
+		if (Step.Size() < 300 * (S.Frame - PrevCamFrame))
+		{
+			FVector Axis;
+			float Angle;
+			(Rot * PrevCamRot.Inverse()).GetNormalized().ToAxisAndAngle(Axis, Angle);
+			if (Angle > PI) Angle -= 2 * PI;
+			const FVector Loc2 = Loc + Step * T;
+			const FQuat Rot2 = FQuat(Axis, Angle * T) * Rot;
+			PrevCamLoc = Loc, PrevCamRot = Rot;
+			Loc = Loc2, Rot = Rot2, Ahead = K;
+		}
+	}
+	if (bNew)
+	{
+		if (Ahead == 0) PrevCamLoc = Loc, PrevCamRot = Rot;
+		PrevCamFrame = S.Frame, PrevCamScene = S.Scene, bPrevCam = true;
+	}
+	Camera->SetWorldLocationAndRotation(Loc, Rot.Rotator());
 
 	// The image the player sees has camera up at the top and camera right on the right whatever the signs of the
 	// projection's scale terms (a render target drawn upside down is flipped back later), so the scales are taken

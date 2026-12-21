@@ -15,7 +15,10 @@
 //   -XcxNoText                    no status text
 //   -XcxToGame                    live: each frame to the game's background block (XcxBackgroundOut.h), for a game
 //                                 started with XCX_BRIDGE_BACKGROUND=share to draw under its interface; no status text
-//                                 then (-XcxText keeps it)
+//                                 then (-XcxText keeps it); -XcxToGameLog=<file.csv>: the game's frame at each stage;
+//                                 -XcxToGameNoWait: copies read back without waiting (a frame later)
+//   -XcxPredict=<frames>          the camera moved this many game frames ahead along its motion (0: as the game drew it);
+//                                 with -XcxToGame by default as many as the game shows the pictures late (SetCamera)
 //   -XcxSample=<file.xsm>         a patch of the game's collision and its sea (tools/xcx_shoreline.py export), drawn in
 //                                 flat colours at its place in the world: ground, rocks, the sea's surface and the
 //                                 dark sea floor under it. The grid and the landmark spheres are left out while it is
@@ -89,6 +92,14 @@ private:
 	uint32 AnchorScene = 0, AnchorPid = 0;
 	FVector3f Anchor = FVector3f::ZeroVector;
 	double StartTime = 0, QuitAfter = 0;
+	// the camera's motion, for moving it ahead (SetCamera): the last new camera, in Unreal's space
+	float Predict = -1;   // -XcxPredict; negative: the game's lateness with -XcxToGame, else none
+	float Ahead = 0;      // the frames the camera drawn now was moved ahead by
+	bool bPrevCam = false;
+	uint64 PrevCamFrame = 0;
+	uint32 PrevCamScene = 0;
+	FVector PrevCamLoc = FVector::ZeroVector;
+	FQuat PrevCamRot = FQuat::Identity;
 
 	// screenshots
 	FString ShotDir;

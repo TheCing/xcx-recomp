@@ -100,10 +100,29 @@ class Viewer(unittest.TestCase):
                  'OffMaxH': 'XBG_OFF_MAX_H', 'OffNow': 'XBG_OFF_NOW', 'SlotSeq': 'XBG_S_SEQ', 'SlotW': 'XBG_S_W',
                  'SlotH': 'XBG_S_H', 'SlotStamp': 'XBG_S_STAMP', 'SlotTime': 'XBG_S_TIME',
                  'SlotProducer': 'XBG_S_PRODUCER', 'SlotFormat': 'XBG_S_FORMAT', 'SlotPixels': 'XBG_S_PIXELS',
-                 'StateOpen': 'XBG_OPEN', 'FormatRGBA8': 'XBG_RGBA8'}
+                 'StateOpen': 'XBG_OPEN', 'FormatRGBA8': 'XBG_RGBA8', 'OffShownStamp': 'XBG_OFF_SHOWN_STAMP',
+                 'OffShownAt': 'XBG_OFF_SHOWN_AT', 'SlotAhead': 'XBG_S_AHEAD'}
         for ours, theirs in names.items():
             self.assertIn(ours, p, ours)
             self.assertEqual(p[ours], c[theirs], ours)
+
+    def test_camera_moved_ahead_lands_on_a_steady_motion(self):
+        # tools/xcx_background_lag.py predicted, the maths of XcxViewerActor.cpp SetCamera: a camera orbiting a point
+        # at a steady rate while the point travels, moved ahead by k frames from its last two, turns exactly as the
+        # camera of frame n + k and lands within a few centimetres of it (the orbit bends; the guess goes straight)
+        import xcx_background_lag as lag
+        base = xv.encode(view=xv.look_at((0, 2, 8), (0, 1, 0), (0, 1, 0)), proj=xv.perspective(50, 16 / 9),
+                         flags=xbr.CAMERA)
+        s0 = xbr.parse_sample(base)
+
+        def orbit(i):
+            a = 0.03 * i
+            eye = (8 * math.sin(a) + 0.2 * i, 2.0, 8 * math.cos(a))
+            return lag.with_pose(s0, *lag.pose(s0.__class__(**{**s0.__dict__, 'view': xv.look_at(
+                eye, (0.2 * i, 1, 0), (0, 1, 0))})))
+        for k in (1, 2, 3):
+            got = lag.predicted(orbit(9), orbit(10), k)
+            np.testing.assert_allclose(got.view, orbit(10 + k).view, atol=0.05)
 
     def test_viewer_drawing_matches_the_game_matrices(self):
         rng = np.random.default_rng(1)

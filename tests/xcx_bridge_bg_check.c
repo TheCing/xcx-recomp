@@ -127,6 +127,12 @@ static int cases(void) {
     xbg_set_now(blk, 1234, 5);
     CHECK(xbg_now(blk) == 1234 && xbg_get32(blk + XBG_OFF_MAGIC) == XBG_MAGIC && xbg_get32(blk + XBG_OFF_MAX_W) == XBG_MAX_W,
           "the header");
+    xbg_set_shown(blk, 1230, 1233);
+    CHECK(xbg_get64(blk + XBG_OFF_SHOWN_STAMP) == 1230 && xbg_get64(blk + XBG_OFF_SHOWN_AT) == 1233,
+          "the picture the game drew goes back into the header");
+    xbr_put32(xbg_slot(blk, 0) + XBG_S_AHEAD, 2500);
+    *xbg_seq(blk, 0) = 14;
+    CHECK(xbg_read(blk, &p, (uint8_t *)out, sizeof out) == XBG_OK && p.ahead == 2500, "the frames ahead are read");
     free(blk);
     printf("cases: %d failed\n", fails);
     return fails != 0;

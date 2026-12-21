@@ -3,7 +3,10 @@
 //   pattern  a test pattern drawn here: where a picture from elsewhere (an Unreal viewer's) goes, and which of the
 //            game's screens are drawn over the scene and which in it
 //   share    the newest picture another process put in the background block (xcx_bridge_bg.h), while it is at most
-//            XCX_BRIDGE_BACKGROUND_LATE frames old (4 when not set); else, and while there is none, the game's own scene
+//            XCX_BRIDGE_BACKGROUND_LATE frames old (4 when not set); else, and while there is none, the game's own scene.
+//            Each picture drawn goes back into the block's header (xbg_set_shown), so the producer knows how late its
+//            pictures arrive and can aim its camera that far ahead. XCX_BRIDGE_BACKGROUND_LOG=<file> writes a line a
+//            frame: the frame, what it showed, the picture's stamp and the frames its camera was moved ahead by.
 //
 // Where: the game brings its finished scene into the window image it presents with one draw, the frame's first draw
 // into that image (vk_exec_draw.c vk_exec_scene_draw: the FXAA and scaling pass, or the plain copy at render scale
@@ -19,6 +22,7 @@
 //
 // Read once, at the first present, as a test setting; off: one test a draw and one a present.
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "bg_image_spv.h"
@@ -64,12 +68,19 @@ static struct {
     struct { VkBuffer buf; VmaAllocation alloc; uint8_t *map; uint64_t size; int busy; } ring[RING];
     XbgPicture pic;                                           // the last shown
     uint32_t producer;                                        // its producer, for the log
+    uint64_t stamp_shown, now_shown;                          // this frame's picture's stamp, and the frame it was shown in
+    uint32_t ahead_shown;                                     // ... and the frames its camera was moved ahead (1/1000)
+    uint64_t ahead_sum;                                       // the report's sum of those
+    FILE *log;                                                // XCX_BRIDGE_BACKGROUND_LOG
 } B;
 
 typedef struct { float origin[2], size[2]; uint32_t frame; } BgPush;
 typedef struct { float origin[2], size[2]; uint32_t src[2], srgb; } ImgPush;
 
-static void close_block(void) { xbg_close(&B.blk); }
+static void close_block(void) {
+    xbg_close(&B.blk);
+    if (B.log) fflush(B.log);   // the frames since the last report's flush
+}
 
 static void start(void) {
     char v[16];
@@ -86,6 +97,9 @@ static void start(void) {
         }
         atexit(close_block);
         B.mode = SHARE;
+        char path[512];
+        if (plat_getenv("XCX_BRIDGE_BACKGROUND_LOG", path, sizeof path) && path[0] && (B.log = fopen(path, "w")))
+            fprintf(B.log, "frame,outcome,stamp,ahead\n");
         rt_log("background: pictures from block %s in place of the game's scene, under its interface, while at most %u "
                "frames old (XCX_BRIDGE_BACKGROUND=share)", B.blk.name, B.late);
     } else {
@@ -107,9 +121,12 @@ static void report(void) {
         rt_log("background: the pattern in %u of the last %u frames%s", B.count[SHOWN], REPORT,
                B.count[NOSCENE] ? " (the others had no scene draw into the window image: a load, a movie)" : "");
     else
-        rt_log("background: the shared picture in %u of the last %u frames (%.2f frames old on average, %llu at most)%s%s",
+        rt_log("background: the shared picture in %u of the last %u frames (%.2f frames old on average, %llu at most; "
+               "its camera moved %.2f frames ahead on average)%s%s",
                B.count[SHOWN], REPORT, B.count[SHOWN] ? (double)B.age_sum / B.count[SHOWN] : 0.0,
-               (unsigned long long)B.age_max, n ? "; the game's own picture: " : "", why);
+               (unsigned long long)B.age_max, B.count[SHOWN] ? B.ahead_sum / 1000.0 / B.count[SHOWN] : 0.0,
+               n ? "; the game's own picture: " : "", why);
+    B.ahead_sum = 0;
     memset(B.count, 0, sizeof B.count);
     B.age_sum = B.age_max = 0;
 }
@@ -120,6 +137,15 @@ void vk_background_frame(VkImage presented) {
     if (!vk_background_on) return;
     if (B.frame) {
         B.count[B.outcome]++;
+        if (B.log) {
+            // the frame as the draw saw it (the counter the cameras and stamps use); the present has moved it on since
+            const int shown = B.outcome == SHOWN;
+            fprintf(B.log, "%llu,%s,%llu,%.3f\n",
+                    (unsigned long long)(shown ? B.now_shown : __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) - 1),
+                    outcome_name[B.outcome], (unsigned long long)(shown ? B.stamp_shown : 0),
+                    shown ? B.ahead_shown / 1000.0 : 0.0);
+            if (B.frame % REPORT == 0) fflush(B.log);
+        }
         if (B.mode == SHARE && B.outcome != B.last_outcome && B.changes < CHANGES) {   // when it changes, once
             B.changes++;
             if (B.outcome == SHOWN)
@@ -293,6 +319,8 @@ static int shared_picture(void) {
     if (r != XBG_OK) return B.outcome = r == XBG_NONE ? NONE : r == XBG_BAD ? BAD : TORN, -1;
     if (p.stamp > now || now - p.stamp > B.late) return B.outcome = LATE, -1;
     vmaFlushAllocation(vk_ctx()->vma, B.ring[i].alloc, 0, 4ull * p.w * p.h);
+    B.stamp_shown = p.stamp, B.now_shown = now, B.ahead_shown = p.ahead, B.ahead_sum += p.ahead;
+    xbg_set_shown(B.blk.b, p.stamp, now);
     B.age_sum += now - p.stamp;
     if (now - p.stamp > B.age_max) B.age_max = now - p.stamp;
     B.pic = p;

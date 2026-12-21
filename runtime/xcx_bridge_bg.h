@@ -22,15 +22,19 @@
 //   32 u64 the game's render frame now (written at each present and at each scene draw)
 //   40 u64 monotonic ns of that write (plat_now_ns: QueryPerformanceCounter, the same in every process)
 //   48 u32 slots (2)              52 u32 XBG_SLOT_HEADER (64)  56 u64 bytes from one slot to the next
-//   64     reserved (zero)
+//   64 u64 the stamp of the last picture the game drew   72 u64 the frame it drew it in (written together, as the
+//          game draws it; a producer can tell from them how late its pictures arrive and aim its camera that far ahead)
+//   80     reserved (zero)
 //  128     the slots
 //   slot
 //    0 u64 sequence counter: odd while the picture is written
 //    8 u32 width                  12 u32 height                (1 .. the largest)
-//   16 u64 stamp: the game's render frame the picture was drawn for
+//   16 u64 stamp: the game's render frame whose camera the picture was drawn from
 //   24 u64 monotonic ns when it was published
 //   32 u32 the producer's pid     36 u32 format: XBG_RGBA8, bytes R, G, B, A, as an SDR display shows them (sRGB)
-//   40     reserved (zero)
+//   40 u32 the frames the producer moved that camera ahead by, in thousandths (0: drawn as it was): a picture
+//          predicted to the frame it will be shown in (the Unreal viewer, XcxViewerActor.cpp SetCamera)
+//   44     reserved (zero)
 //   64     the pixels, top row first, width * 4 bytes a row, no padding
 //
 // A picture of another size than the scene's is stretched over it (nearest pixel): half the window's size doubles
@@ -55,11 +59,12 @@
 enum {
     XBG_OFF_MAGIC = 0, XBG_OFF_VERSION = 4, XBG_OFF_HEADER = 6, XBG_OFF_BYTES = 8, XBG_OFF_PID = 16,
     XBG_OFF_STATE = 20, XBG_OFF_MAX_W = 24, XBG_OFF_MAX_H = 28, XBG_OFF_NOW = 32, XBG_OFF_NOW_TIME = 40,
-    XBG_OFF_SLOTS = 48, XBG_OFF_SLOT_HEADER = 52, XBG_OFF_SLOT_STRIDE = 56,
+    XBG_OFF_SLOTS = 48, XBG_OFF_SLOT_HEADER = 52, XBG_OFF_SLOT_STRIDE = 56, XBG_OFF_SHOWN_STAMP = 64,
+    XBG_OFF_SHOWN_AT = 72,
 };
 enum {
     XBG_S_SEQ = 0, XBG_S_W = 8, XBG_S_H = 12, XBG_S_STAMP = 16, XBG_S_TIME = 24, XBG_S_PRODUCER = 32,
-    XBG_S_FORMAT = 36, XBG_S_PIXELS = 64,
+    XBG_S_FORMAT = 36, XBG_S_AHEAD = 40, XBG_S_PIXELS = 64,
 };
 enum { XBG_OPEN = 1, XBG_CLOSED = 2 };
 enum { XBG_RGBA8 = 1 };
@@ -95,6 +100,11 @@ static inline void xbg_set_now(uint8_t *b, uint64_t frame, uint64_t now_ns) {
     xbr_put64(b + XBG_OFF_NOW_TIME, now_ns);
     __atomic_store_n((uint64_t *)(void *)(b + XBG_OFF_NOW), frame, __ATOMIC_RELEASE);
 }
+// The game: the picture it drew this frame. The frame goes last, so a reader that sees it change sees the stamp too.
+static inline void xbg_set_shown(uint8_t *b, uint64_t stamp, uint64_t frame) {
+    xbr_put64(b + XBG_OFF_SHOWN_STAMP, stamp);
+    __atomic_store_n((uint64_t *)(void *)(b + XBG_OFF_SHOWN_AT), frame, __ATOMIC_RELEASE);
+}
 static inline uint64_t xbg_now(uint8_t *b) { return __atomic_load_n((uint64_t *)(void *)(b + XBG_OFF_NOW), __ATOMIC_ACQUIRE); }
 
 // A producer: one picture into the slot with the older one. 0 when the size is out of range (nothing written).
@@ -118,7 +128,7 @@ static inline int xbg_publish(uint8_t *b, uint32_t w, uint32_t h, uint64_t stamp
     return 1;
 }
 
-typedef struct { uint32_t w, h, producer, format; uint64_t stamp, time_ns, seq; } XbgPicture;
+typedef struct { uint32_t w, h, producer, format, ahead; uint64_t stamp, time_ns, seq; } XbgPicture;
 enum { XBG_NONE = 0, XBG_OK = 1, XBG_TORN = -1, XBG_BAD = -2, XBG_SMALL = -3 };
 
 // The newest picture's size and stamp, unchecked (a producer may be writing it): for sizing the copy's destination.
@@ -146,7 +156,8 @@ static inline int xbg_read_with(uint8_t *b, XbgPicture *p, uint8_t *out, size_t 
         if (!s1) continue;
         if (s1 & 1) { r = XBG_TORN; continue; }
         XbgPicture v = {xbg_get32(s + XBG_S_W), xbg_get32(s + XBG_S_H), xbg_get32(s + XBG_S_PRODUCER),
-                        xbg_get32(s + XBG_S_FORMAT), xbg_get64(s + XBG_S_STAMP), xbg_get64(s + XBG_S_TIME), s1};
+                        xbg_get32(s + XBG_S_FORMAT), xbg_get32(s + XBG_S_AHEAD), xbg_get64(s + XBG_S_STAMP),
+                        xbg_get64(s + XBG_S_TIME), s1};
         if (!v.w || !v.h || v.w > XBG_MAX_W || v.h > XBG_MAX_H || v.format != XBG_RGBA8) {
             if (__atomic_load_n(xbg_seq(b, k), __ATOMIC_ACQUIRE) == s1) return XBG_BAD;   // whole, and wrong
             r = XBG_TORN;

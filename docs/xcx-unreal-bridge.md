@@ -756,9 +756,9 @@ under its own interface.
 **How** ([XcxBackgroundOut.h](../unreal/XcxBridgeViewer/Source/XcxBridgeViewer/Public/XcxBackgroundOut.h)): each tick
 the viewer tells its render thread the frame stamp of the sample whose camera it is drawing (the sample's
 `XBR_OFF_FRAME`, the game's own counter). At each present of the window (Slate's `OnBackBufferReadyToPresent`) the
-back buffer is copied into one of four GPU readback buffers, without waiting. At a later present the newest finished
-copy is converted to RGBA bytes and written into the block with that stamp; older finished copies are dropped. The
-viewer writes only while it is live with a camera and the field loaded, so a stale or loading viewer, or one that
+back buffer is copied into a GPU readback buffer; the viewer waits for its own GPU to finish the copy, converts it to
+RGBA bytes and writes it into the block with that stamp ([The background's lag](#the-backgrounds-lag) has why and
+`-XcxToGameNoWait`, which does not wait). The viewer writes only while it is live with a camera and the field loaded, so a stale or loading viewer, or one that
 quits, gives the game its own picture back within the age limit. Its status text is off then (`-XcxText` keeps it),
 since it would be drawn under the game's interface. `tests/xcx_viewer_test.py` checks the writer's sizes and offsets
 against [xcx_bridge_bg.h](../runtime/xcx_bridge_bg.h).
@@ -788,9 +788,87 @@ menu):
 - The game's frame rate with the viewer writing to it: 53.1 to 54.9 fps over whole minutes, as in the runs without it
   (53.6 and 54.7).
 
-Not covered yet: the lag itself (the game could wait for, or ask for, the frame matching its camera instead of taking
-the newest), a viewer window of another size or aspect (the game stretches it), HDR, and the viewer drawing the
-game's world rather than markers; the shoreline sample (`-XcxSample`) draws one place of it.
+Not covered yet: a viewer window of another size or aspect (the game stretches it), HDR, and the viewer drawing the
+game's world rather than markers; the shoreline sample (`-XcxSample`) draws one place of it. The lag is in the next
+section.
+
+### The background's lag
+
+The runs above showed Unreal's picture about two game frames behind the game's own interface. The cause, and what
+now makes up for it:
+
+**Where the frames went** (the viewer's `-XcxToGameLog=<file.csv>` gives the game's frame at each stage of every
+picture; [xcx_background_lag.py](../tools/xcx_background_lag.py) `--stages` reads it):
+
+| Stage | Game frames after the camera's frame, median (p95) |
+| --- | --- |
+| The viewer's render thread takes the stamp | 1 (1) |
+| The back buffer is copied | 1 (2) |
+| The copy is written into the block, at the next present | 2 (3) |
+| The game draws it (its per-frame log, `XCX_BRIDGE_BACKGROUND_LOG`) | 2 (3), 2.3 on average |
+
+The first frame is inherent: the game publishes frame N's camera once it has drawn N, so it is at N + 1 before
+Unreal can start. The readback finished a present later only because the viewer did not wait for it.
+
+**What was tried, measured offline first** (`xcx_background_lag.py --simulate 1,2,3` replays the game's bridge
+recording as if each picture were shown 1 to 3 frames late, and scores every way of making up for it on the four
+landmarks; one run of the live plan, 1080p, median (p95), at two frames late):
+
+| | Turning in place | Running and turning |
+| --- | --- | --- |
+| The picture as drawn | 36 (59) px | 18 (107) px |
+| Turned by the camera's turn in the game (rotation-only warp, as VR timewarp) | 104 (165) px | 58 (135) px |
+| Warped through a plane at the leader's distance | 15 (45) px | 53 (92) px |
+| The viewer's camera moved ahead along its motion | 1.6 (16) px | 1.3 (16) px |
+
+The game's camera orbits the leader: when it turns it also swings around them, so the scene near the leader hardly
+moves on screen while the view direction does. A rotation-only warp moves everything by the full turn and makes it
+three times worse; it was built and run live once (108 px median error), then taken out. A plane at the leader's
+distance fixes the orbit while turning in place but not while the leader runs. Moving the camera ahead along its
+motion is right for orbit and travel alike, since it moves the whole camera, and it overshoots only where the motion
+changes within the frames it guesses across.
+
+**What the viewer does now** ([XcxViewerActor.cpp](../unreal/XcxBridgeViewer/Source/XcxBridgeViewer/Private/XcxViewerActor.cpp)
+`SetCamera`, [XcxBackgroundOut.h](../unreal/XcxBridgeViewer/Source/XcxBridgeViewer/Public/XcxBackgroundOut.h)):
+
+- It waits for its own readback in the present that made it and writes the picture then, a frame sooner. The game
+  still never waits: it draws whatever whole picture the block holds.
+- The game writes the stamp of each picture it draws and the frame it draws it in back into the block's header
+  (offsets 64 and 72, [xcx_bridge_bg.h](../runtime/xcx_bridge_bg.h)). The viewer averages how late its pictures are
+  shown over about a second and moves its camera that many frames further along the motion between the last two
+  cameras it received: the same turn and the same travel per frame. Not across a scene change, a gap of more than four
+  frames or a jump of more than 3 m a frame. Each picture says how far ahead it was drawn (slot offset 40), and the
+  game's report gives the average. `-XcxPredict=<frames>` sets the distance by hand (`0`: off).
+
+**Live, beside the game** (21 December 2026, the live plan as above, 1080p, screenshots every 0.2 s; the landmarks
+found in the game's screenshots against the game's own camera of that frame, so what the player saw):
+
+| | Shown late | Still | Turning | Running and turning |
+| --- | --- | --- | --- | --- |
+| Before (`-XcxPredict=0 -XcxToGameNoWait`) | 2.3 frames on average, 4 at most | 0.60 (0.70) px | 47 (95) px | 67 (130) px |
+| Now | 1.15 frames on average, 2 at most; moved 1.15 ahead | 0.55 (0.57) px | 2.3 (14) px | 7.8 (46) px |
+
+Median (p95), over 744 to 812 still landmarks and 34 to 84 moving ones a row. The rest of the error while running is
+the leader's uneven stride: the recording shows the camera moving 0.21 and 0.31 m on alternate frames, which a
+straight continuation of the last step cannot follow, and the picture is sometimes shown one frame later than the
+average it was aimed at. A screenshot named `f<N>` shows the picture of frame N − 1 as the background counts frames
+(its landmarks fall within 0.64 px of that picture's camera and nowhere near N's), and the tool reads it so.
+
+The game's frame rate is the same either way: in two runs of the plan without screenshots or recording, 57.9 and
+60.0 fps over its two minutes before, 58.3 and 60.0 after (the first minute includes the load; the screenshots of
+the runs above cost some 10 fps in both). At a steady 60 the pictures were shown 2.6 frames late before and 1.0 to 1.1
+after, 2 at most.
+
+Not done: an opt-in wait in the game for the picture of its own frame (the brief's last resort). With the picture
+1.15 frames late and moved ahead, what is left is a few pixels while turning; a wait would hold the game's present
+for a frame of Unreal's work and was not built. Not measured: the viewer's own frame rate while it waits for its
+readback (it is capped at 60 and kept up: no frame was left uncopied), and other camera motion than the plan's
+(the camera snapping behind the leader, cutscenes).
+
+```powershell
+python tools/xcx_background_lag.py --recording <run>\rec\<file>.xbr --frames <run>\frames.csv --viewer-log XcxViewer.log --stages stages.csv --shots <shots folder>
+python tools/xcx_background_lag.py --recording <run>\rec\<file>.xbr --viewer-log XcxViewer.log --simulate 1,2,3
+```
 
 ## Milestones and independent tests
 

@@ -2,6 +2,7 @@
 
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
+#include "Misc/FileHelper.h"
 #include "Framework/Application/SlateApplication.h"
 #include "RHICommandList.h"
 #include "RHIGPUReadback.h"
@@ -25,7 +26,7 @@ namespace
 
 FXcxBackgroundOut::~FXcxBackgroundOut() { Close(); }
 
-void FXcxBackgroundOut::SetFrame(uint32 Pid, uint64 Stamp, bool bValid)
+void FXcxBackgroundOut::SetFrame(uint32 Pid, uint64 Stamp, bool bValid, float Ahead)
 {
 	if (!Handle.IsValid() && FSlateApplication::IsInitialized() && GEngine && GEngine->GameViewport)
 	{
@@ -39,9 +40,10 @@ void FXcxBackgroundOut::SetFrame(uint32 Pid, uint64 Stamp, bool bValid)
 		}
 	}
 	// ahead of this frame's drawing in the render thread's queue: the present that follows shows this camera
-	ENQUEUE_RENDER_COMMAND(XcxBackgroundStamp)([Self = AsShared(), Pid, Stamp, bValid](FRHICommandListImmediate&)
+	ENQUEUE_RENDER_COMMAND(XcxBackgroundStamp)([Self = AsShared(), Pid, Stamp, bValid, Ahead](FRHICommandListImmediate&)
 	{
-		Self->RTPid = Pid, Self->RTStamp = Stamp, Self->RTValid = bValid;
+		Self->RTPid = Pid, Self->RTStamp = Stamp, Self->RTValid = bValid, Self->RTAhead = Ahead;
+		Self->RTAtStamp = Self->Block ? Counter(Self->Block + OffNow).load(std::memory_order_acquire) : 0;
 	});
 }
 
@@ -53,6 +55,8 @@ void FXcxBackgroundOut::Stop()
 	FlushRenderingCommands();   // no present is using the block or the readbacks any more
 	for (FCopy& C : Ring) C.Readback.Reset(), C.bBusy = false;
 	Close();
+	if (!LogPath.IsEmpty())
+		FFileHelper::SaveStringToFile(TEXT("stamp,at_stamp,at_copy,at_write,ahead\n") + FString::Join(LogLines, TEXT("\n")) + TEXT("\n"), *LogPath);
 }
 
 bool FXcxBackgroundOut::Open(uint32 Pid)
@@ -106,6 +110,7 @@ void FXcxBackgroundOut::Write(const uint8* Src, int32 PitchPixels, const FCopy& 
 	Put64(S + SlotTime, (uint64)((double)Q.QuadPart * 1e9 / (double)F.QuadPart));
 	Put32(S + SlotProducer, FPlatformProcess::GetCurrentProcessId());
 	Put32(S + SlotFormat, FormatRGBA8);
+	Put32(S + SlotAhead, (uint32)FMath::Max(0, FMath::RoundToInt(C.Ahead * 1000)));
 	uint8* Dst = S + SlotPixels;
 	for (int32 Y = 0; Y < C.H; Y++)
 	{
@@ -128,6 +133,45 @@ void FXcxBackgroundOut::Write(const uint8* Src, int32 PitchPixels, const FCopy& 
 	Counter(S).store(Top + 2, std::memory_order_release);
 }
 
+// The newest copy the GPU has finished into the block; older finished ones are dropped.
+void FXcxBackgroundOut::WriteNewest()
+{
+	FCopy* Best = nullptr;
+	for (FCopy& C : Ring)
+		if (C.bBusy && C.Readback->IsReady())
+		{
+			if (Best && Best->Order > C.Order) { C.bBusy = false, Superseded++; continue; }
+			if (Best) Best->bBusy = false, Superseded++;
+			Best = &C;
+		}
+	if (Best)
+	{
+		if (Block)
+		{
+			int32 Pitch = 0;
+			if (const uint8* Px = static_cast<const uint8*>(Best->Readback->Lock(Pitch)))
+			{
+				Write(Px, Pitch, *Best);
+				const uint64 GameNow = Counter(Block + OffNow).load(std::memory_order_acquire);
+				const uint64 Age = GameNow > Best->Stamp ? GameNow - Best->Stamp : 0;
+				AgeSum += Age, AgeMax = FMath::Max(AgeMax, Age), Written++;
+				if (!LogPath.IsEmpty())
+					LogLines.Add(FString::Printf(TEXT("%llu,%llu,%llu,%llu,%.3f"), Best->Stamp, Best->AtStamp, Best->AtCopy,
+						GameNow, Best->Ahead));
+			}
+			Best->Readback->Unlock();
+		}
+		Best->bBusy = false;
+		if (Written == 600)
+		{
+			UE_LOG(LogTemp, Display, TEXT("xcx viewer: 600 frames to the game (%dx%d), %.2f game frames old when written "
+				"on average, %llu at most; %u copies dropped for a newer one, %u frames not copied (no readback free)"),
+				Best->W, Best->H, (double)AgeSum / Written, AgeMax, Superseded, NoneFree);
+			Written = NoneFree = Superseded = 0, AgeSum = AgeMax = 0;
+		}
+	}
+}
+
 void FXcxBackgroundOut::OnBackBuffer(SWindow& InWindow, ISlateViewportProvider& Viewport)
 {
 	if (&InWindow != Window) return;
@@ -148,38 +192,19 @@ void FXcxBackgroundOut::OnBackBuffer(SWindow& InWindow, ISlateViewportProvider& 
 			UE_LOG(LogTemp, Warning, TEXT("xcx viewer: game %u has no background block yet (XCX_BRIDGE_BACKGROUND=share)"), RTPid);
 		}
 	}
-	// the newest finished copy into the block; older finished ones are dropped
-	FCopy* Best = nullptr;
-	for (FCopy& C : Ring)
-		if (C.bBusy && C.Readback->IsReady())
-		{
-			if (Best && Best->Order > C.Order) { C.bBusy = false, Superseded++; continue; }
-			if (Best) Best->bBusy = false, Superseded++;
-			Best = &C;
-		}
-	if (Best)
+	if (Block)   // how late the game shows the pictures: an average over about a second of the ones it drew
 	{
-		if (Block)
+		const uint64 At = Counter(Block + OffShownAt).load(std::memory_order_acquire);
+		uint64 Stamp;
+		FMemory::Memcpy(&Stamp, Block + OffShownStamp, 8);
+		if (At != LastShownAt && At >= Stamp && At - Stamp < 30)
 		{
-			int32 Pitch = 0;
-			if (const uint8* Px = static_cast<const uint8*>(Best->Readback->Lock(Pitch)))
-			{
-				Write(Px, Pitch, *Best);
-				const uint64 GameNow = Counter(Block + OffNow).load(std::memory_order_acquire);
-				const uint64 Age = GameNow > Best->Stamp ? GameNow - Best->Stamp : 0;
-				AgeSum += Age, AgeMax = FMath::Max(AgeMax, Age), Written++;
-			}
-			Best->Readback->Unlock();
+			Late = LastShownAt ? FMath::Lerp(Late, (float)(At - Stamp), 0.05f) : (float)(At - Stamp);
+			LatenessNow.store(Late, std::memory_order_relaxed);
 		}
-		Best->bBusy = false;
-		if (Written == 600)
-		{
-			UE_LOG(LogTemp, Display, TEXT("xcx viewer: 600 frames to the game (%dx%d), %.2f game frames old when written "
-				"on average, %llu at most; %u copies dropped for a newer one, %u frames not copied (no readback free)"),
-				Best->W, Best->H, (double)AgeSum / Written, AgeMax, Superseded, NoneFree);
-			Written = NoneFree = Superseded = 0, AgeSum = AgeMax = 0;
-		}
+		LastShownAt = At;
 	}
+	WriteNewest();
 	if (!Block || !RTValid) return;
 	FRHITexture* BackBuffer = Viewport.GetBackBufferResource();
 	if (!BackBuffer) return;
@@ -202,6 +227,12 @@ void FXcxBackgroundOut::OnBackBuffer(SWindow& InWindow, ISlateViewportProvider& 
 	RHICmdList.Transition(FRHITransitionInfo(BackBuffer, ERHIAccess::Unknown, ERHIAccess::CopySrc));
 	Free->Readback->EnqueueCopy(RHICmdList, BackBuffer, FIntVector(0, 0, 0), 0, FIntVector(Size.X, Size.Y, 1));
 	RHICmdList.Transition(FRHITransitionInfo(BackBuffer, ERHIAccess::CopySrc, ERHIAccess::Present));
+	Free->AtStamp = RTAtStamp, Free->AtCopy = Counter(Block + OffNow).load(std::memory_order_acquire);
 	Free->Stamp = RTStamp, Free->Order = NextOrder++, Free->W = Size.X, Free->H = Size.Y, Free->Format = Format;
-	Free->bBusy = true;
+	Free->Ahead = RTAhead, Free->bBusy = true;
+	if (bWait)   // the viewer waits for its own GPU, never the game: the copy goes out in this present
+	{
+		RHICmdList.BlockUntilGPUIdle();
+		WriteNewest();
+	}
 }
