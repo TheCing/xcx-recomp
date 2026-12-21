@@ -18,6 +18,7 @@
 #include "UObject/ConstructorHelpers.h"
 #include "UnrealClient.h"
 #include "XcxSea.h"
+#include "XcxWorld.h"
 #include "XcxViewerSubsystem.h"
 
 using namespace XcxBridge;
@@ -99,6 +100,19 @@ UStaticMeshComponent* AXcxViewerActor::AddPart(const TCHAR* Name, const TCHAR* M
 	C->SetHiddenInGame(true);
 	if (Parent == Leader) LeaderParts.Add(C);
 	return C;
+}
+
+UMaterialInterface* AXcxViewerActor::FlatMaterial(const FLinearColor& Color)
+{
+	static UMaterialInterface* Shape =
+		LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	UMaterialInstanceDynamic* M = Shape ? UMaterialInstanceDynamic::Create(Shape, this) : nullptr;
+	if (M)
+	{
+		M->SetVectorParameterValue(TEXT("Color"), Color);
+		WorldObjects.Add(M);
+	}
+	return M;
 }
 
 void AXcxViewerActor::Paint(UMeshComponent* Part, const FLinearColor& Color, int32 Section)
@@ -211,6 +225,24 @@ void AXcxViewerActor::BeginPlay()
 			UE_LOG(LogTemp, Error, TEXT("xcx viewer: no sea material: %s"), *Sea.Error);
 		}
 	}
+	FString WorldPath;
+	if (FParse::Value(Cmd, TEXT("XcxWorld="), WorldPath))
+	{
+		const bool bFlat = FParse::Param(Cmd, TEXT("XcxWorldFlat"));
+		XcxWorld::FResult W = XcxWorld::Load(this, WorldPath, [this](const FLinearColor& C) { return FlatMaterial(C); },
+			bFlat ? SampleColors : nullptr);
+		if (!W.Root)
+			UE_LOG(LogTemp, Error, TEXT("xcx viewer: no world drawn from %s: %s"), *WorldPath, *W.Error)
+		else
+		{
+			GameWorld = W.Root;
+			WorldObjects.Append(W.Keep);
+			GameWorld->SetHiddenInGame(true, true);
+			UE_LOG(LogTemp, Display, TEXT("xcx viewer: world %s: %d meshes, %d placed, %d triangles, %d materials, %d "
+				"textures%s, built in %.2f s"), *WorldPath, W.Meshes, W.Instances, W.Triangles, W.Materials, W.Textures,
+				bFlat ? TEXT(" (flat colours)") : TEXT(""), W.Seconds);
+		}
+	}
 	FString SamplePath;
 	if (FParse::Value(Cmd, TEXT("XcxSample="), SamplePath) && !LoadSample(SamplePath))
 	{
@@ -262,7 +294,7 @@ void AXcxViewerActor::Tick(float DeltaSeconds)
 	const bool bLoaded = bHaveSample && Cur.Has(XBR_LOADED);
 	const bool bShowLeader = !bGone && bLoaded && Cur.Has(XBR_LEADER);
 	Leader->SetHiddenInGame(!bShowLeader, true);
-	const bool bMarkers = bAnchor && bLoaded && !bGone && !Sample;
+	const bool bMarkers = bAnchor && bLoaded && !bGone && !Sample && !GameWorld;
 	for (UStaticMeshComponent* L : Landmarks) L->SetHiddenInGame(!bMarkers);
 	if (bMarkers) DrawGrid();
 	ShowEnemy(!bGone && bLoaded);
@@ -270,6 +302,11 @@ void AXcxViewerActor::Tick(float DeltaSeconds)
 	{
 		const bool bShow = bLoaded && !bGone;
 		if (bShow != bSampleShown) Sample->SetHiddenInGame(!bShow), bSampleShown = bShow, FramesSinceAnchor = 0;
+	}
+	if (GameWorld)
+	{
+		const bool bShow = bLoaded && !bGone;
+		if (bShow != bWorldShown) GameWorld->SetHiddenInGame(!bShow, true), bWorldShown = bShow, FramesSinceAnchor = 0;
 	}
 	ShowStatus(Now);
 
@@ -324,6 +361,11 @@ bool AXcxViewerActor::LoadSample(const FString& Path)
 	{
 		uint32 Kind = 0, N = 0;
 		if (!U32(Kind) || !U32(N) || Kind > 3 || O + (int64)N * 36 > B.Num()) return false;
+		if (GameWorld && Kind < 2)   // the world has the drawn ground and rocks: the sample gives only its sea
+		{
+			O += (int64)N * 36;
+			continue;
+		}
 		TArray<FVector> V;
 		TArray<int32> T;
 		V.Reserve(N * 3);

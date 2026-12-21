@@ -870,6 +870,119 @@ python tools/xcx_background_lag.py --recording <run>\rec\<file>.xbr --frames <ru
 python tools/xcx_background_lag.py --recording <run>\rec\<file>.xbr --viewer-log XcxViewer.log --simulate 1,2,3
 ```
 
+## The game's world in the viewer
+
+Milestone 7: the viewer draws the game's own world (terrain, placed models, the sea and the sky) in place of markers
+and the one collision sample, converted from the user's game files. Everything converted stays in the host project's
+`GameData` folder on D: or under `build/`; only the tools and the plugin code are in the repository.
+
+**What the game's world map holds** (the xc3_gltf export of `map/ma9990.wismhd`, base levels of detail only, as
+xc3_model loads them: `map_models_group_legacy` and `props_group_legacy` in `xc3_model/src/map/legacy.rs`, with our
+patch for placement chunks below):
+
+| Part | In the export | Meshes | Placed |
+| --- | --- | --- | --- |
+| Terrain and fixed map models (`group0`) | world coordinates, one node per mesh | 18,764 | once each |
+| Props: rocks, trees, buildings (`group1`) | a node per placement, with its transform | 10,360 | 955,179 times (519,853 without the patch) |
+| The sea and the sky | the environment model, which xc3_model skips for XCX ([How the game draws the sea](#how-the-game-draws-the-sea)) | 2 + 11 | once |
+
+**Placement chunks.** The game places most props in two ways: a prop group's own instance list, and placement chunks,
+168 separate blocks of the map data (header words 27 and 28 of `ma9990.wismhd`, our `placement` table in
+[map-mods.md](map-mods.md)) holding 322,643 placements in all. A prop group lists the chunks it draws (words 14 and 15
+of its decompressed block: offset and count of 32-byte links, the chunk's index first), and a chunk's placements name
+that group's levels of detail as its own instances do. xc3_model reads the chunks (`prop_positions`) but never applies
+them (`load_prop_model_group_legacy_inner` takes them as an unused argument). At the beach every rock is placed this
+way: without them the export has sand and sea there and no rock within 300 m. Our patch,
+[tools/xc3_lib/placements.patch](../tools/xc3_lib/placements.patch) against xc3_lib 0cf41b7, keeps each group's links
+and adds the linked chunks' placements to its instances; it also skips an out-of-range index instead of panicking.
+Build xc3_gltf from a patched copy outside the repository:
+
+```
+git -C refs/xc3_lib archive HEAD | tar -x -C <dir>
+git apply <repo>/tools/xc3_lib/placements.patch         (in <dir>)
+cargo build --release -p xc3_gltf                       (in <dir>)
+xc3_gltf map/ma9990.wismhd -o <GameData>/export2/ma9990.gltf
+```
+
+The export takes 14 s and 3.5 GB (export2 beside the first export on D:).
+
+The terrain's meshes are tiles of one to two kilometres. A prop's mesh is drawn hundreds of times on average, so props
+must be drawn as instances. The export's bounds of a prop mesh are the whole vertex buffer's, not the mesh's: the
+converter measures each mesh's own vertices.
+
+**The pieces**, each tried on its own:
+
+1. **The beach area, loaded at run time.** [xcx_world.py](../tools/xcx_world.py) `area` cuts a radius around a point
+   out of the export: terrain triangles in it and the props placed in it, each prop mesh once with its placements, and
+   the materials with their base colour textures. It writes one area file (`.xwa`) in `GameData`. The viewer loads it
+   with `-XcxWorld=<file>`: a static mesh built at run time per mesh, one instanced component (HISM) per prop mesh with
+   its placements, and a material per game material from one base material made in code (base colour texture times
+   its factor, as xc3_gltf assigns it). `-XcxWorldFlat` draws it unlit in the milestone 4 colours instead (sand,
+   rock grey, sea), so `xcx_shoreline.py measure` measures it as it measured the collision. Test: the milestone 4
+   plan at the beach, two angles, three loads: waterline, rock edges and foot contact in pixels against the game's
+   frames, plus load time and the viewer's frame rate. **Done**, results below.
+2. **Streaming.** The world cut into square cells (about 500 m) once; the viewer keeps the cells around the camera the
+   bridge sample reports loaded and drops the far ones. Test: a run across several cells with load times, frame rate
+   and memory, and the measure at a second place.
+3. **The sky and closer materials.** The environment model's 11 sky meshes (clouds, sun, planet) at the camera, and
+   materials nearer the game's shaders: terrain layers blended as the game blends them (its names pair layers, such as
+   `ma02a_Cliff02_ma02a_Lawn01`), normal maps, alpha-tested foliage. Test: mean colour and edges against the game's
+   frames at the same places; the shader work is measured, not by eye.
+4. **A whole region, then the world.** Size and time on disk, load times, frame rate. The whole export is 3.3 GB of
+   glTF and textures; at this step the open question is whether the cells stay files loaded at run time or become
+   cooked Unreal assets (Nanite, compressed textures, World Partition). That choice is costly to undo once thousands of
+   assets are imported, so it is put to the user with the numbers from pieces 1 to 3.
+
+Characters, animation, lighting and the time of day are left for later.
+
+### Piece 1: an area loaded at run time
+
+```
+python tools/xcx_world.py area --gltf <GameData>/export2/ma9990.gltf --at=-1230,4500 --radius 300 --out <GameData>/world/beach300.xwa
+python tools/xcx_viewer.py run -XcxWorld=<GameData>/world/beach300.xwa -XcxWorldFlat -XcxSample=<GameData>/shoreline/beach.xsm ...
+python tools/xcx_viewer.py run -XcxWorld=<GameData>/world/beach2k.xwa -XcxSample=<GameData>/shoreline/beach_sea.xsm -XcxSea=<GameData>/sea ...
+```
+
+(`--at=` with the equals sign: the value starts with a minus.) With a world loaded, the sample gives only its sea: its
+ground and rock parts are left out, so the world's drawn terrain and rocks take their place. The format of the area
+file is in the docstring of [xcx_world.py](../tools/xcx_world.py); the viewer's loader is
+[XcxWorld.cpp](../unreal/XcxBridgeViewer/Source/XcxBridgeViewer/Private/XcxWorld.cpp) `XcxWorld::Load`. Two things
+in it were found by running it:
+
+- Triangles keep glTF's corner order. The change into Unreal's space is a mirror, which turns glTF's counter-clockwise
+  front faces into the clockwise ones Unreal draws; with the corners swapped the ground was culled and only the sea
+  showed.
+- The base material sets its instanced-mesh usage with `UMaterial::SetUsageByFlag`. `SetMaterialUsage` refuses
+  outside the editor proper (the viewer runs as `UnrealEditor -game`), and the props then drew in the engine's default
+  grey material.
+
+**Results** (the milestone 4 shoreline plan, [xcx_shoreline.txt](../tools/input/plans/xcx_shoreline.txt), the game
+and the viewer live side by side, 1920x1080):
+
+| | 300 m, flat | 2 km, textured |
+| --- | --- | --- |
+| Area file | 0.1 MB, cut in 9 s | 15.6 MB, cut in 9 s |
+| Meshes, placements, triangles | 13, 108, 1,617 | 2,014, 85,836, 275,935 |
+| Materials, textures | 8, flat | 448, 95 (2,720 PNG files in the export) |
+| Built at start | 0.01 s | 2.3 to 2.9 s |
+| Viewer frame time, median | 16.7 ms | 16.7 ms (p99 133 ms, while the game loads) |
+
+The 300 m area measured with `xcx_shoreline.py measure` against the game's frames, 8 views over three loads:
+
+| | Waterline | Rock bottoms | Rock tops | Feet |
+| --- | --- | --- | --- | --- |
+| Drawn world (this piece) | 0 px in every view (246 to 1,141 columns) | 0 to 1 px, one −3 | −1.5 to +3, one +7 | 4 mm below, 1.0 to 1.1 px |
+| Collision (milestone 4) | 0 px | −1 to +3 px | up to +7 px | the same |
+
+The one failure of the check, a rock bottom off by 7.5 px in one view, is the player's Skell: the map jump set it down
+in front of that rock in the game's frame (the gotcha the plan's short warp avoids elsewhere), and the measure
+compared the Skell's edge with the rock's. Rock tops are mostly within 3 px now, where the collision's hulls stood
+up to 7 px above the drawn rocks; the one +7 is a rock cut by the picture's edge (28 columns).
+
+The textured run has the terrain's base textures, the rocks', and the cliffs' as xc3_gltf assigns them. Not yet as
+the game: foliage is drawn opaque (its alpha is not cut out, so bushes are solid blocks), terrain layers are not
+blended (each triangle shows one layer's texture), there is no sky (black) and no lighting (unlit). Those are piece 3.
+
 ## Milestones and independent tests
 
 Each row is a milestone: a set of commits on its own branch, tested on its own and merged locally before the next one

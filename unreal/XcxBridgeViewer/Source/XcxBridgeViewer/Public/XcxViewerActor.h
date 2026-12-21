@@ -19,6 +19,9 @@
 //                                 -XcxToGameNoWait: copies read back without waiting (a frame later)
 //   -XcxPredict=<frames>          the camera moved this many game frames ahead along its motion (0: as the game drew it);
 //                                 with -XcxToGame by default as many as the game shows the pictures late (SetCamera)
+//   -XcxWorld=<file.xwa>          the game's world around a place (tools/xcx_world.py area): terrain and placed models
+//                                 with their base colour textures; with -XcxSample, only the sample's sea is drawn.
+//                                 -XcxWorldFlat: in the flat sample colours instead (sand for terrain, grey for props)
 //   -XcxSample=<file.xsm>         a patch of the game's collision and its sea (tools/xcx_shoreline.py export), drawn in
 //                                 flat colours at its place in the world: ground, rocks, the sea's surface and the
 //                                 dark sea floor under it. The grid and the landmark spheres are left out while it is
@@ -65,6 +68,9 @@ private:
 	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> LeaderParts;
 	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Landmarks;
 	UPROPERTY() TObjectPtr<UProceduralMeshComponent> Sample;
+	UPROPERTY() TObjectPtr<USceneComponent> GameWorld;                 // -XcxWorld
+	UPROPERTY() TArray<TObjectPtr<UObject>> WorldObjects;          // its meshes, materials and textures
+	bool bWorldShown = false;
 
 	// The followed enemy's proxy: made for one track and removed when that track ends or another begins, so nothing
 	// of an old track (a reused handle) carries over. EnemyLook is the colour it has: 0 none yet, 1 observed, 2 not
@@ -114,6 +120,7 @@ private:
 	UStaticMeshComponent* AddPart(const TCHAR* Name, const TCHAR* Mesh, USceneComponent* Parent);
 	void Paint(UMeshComponent* Part, const FLinearColor& Color, int32 Section = 0);
 	bool LoadSample(const FString& Path);
+	UMaterialInterface* FlatMaterial(const FLinearColor& Color);
 	void TakeSample(const FXcxSample& S);
 	void SetCamera(const FXcxSample& S);
 	void FindAnchor(const FXcxSample& S);

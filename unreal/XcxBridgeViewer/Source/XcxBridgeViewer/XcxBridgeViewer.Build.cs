@@ -6,6 +6,6 @@ public class XcxBridgeViewer : ModuleRules
 	public XcxBridgeViewer(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
-		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "ImageCore", "Json", "ProceduralMeshComponent", "RHI", "RenderCore", "Slate", "SlateCore" });
+		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "ImageCore", "Json", "MeshDescription", "StaticMeshDescription", "ProceduralMeshComponent", "RHI", "RenderCore", "Slate", "SlateCore" });
 	}
 }
