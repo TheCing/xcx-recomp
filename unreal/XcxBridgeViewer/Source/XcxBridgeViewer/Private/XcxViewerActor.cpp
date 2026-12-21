@@ -17,6 +17,7 @@
 #include "ShaderCompiler.h"
 #include "UObject/ConstructorHelpers.h"
 #include "UnrealClient.h"
+#include "XcxSea.h"
 #include "XcxViewerSubsystem.h"
 
 using namespace XcxBridge;
@@ -25,9 +26,9 @@ const FVector3f AXcxViewerActor::LandmarkOffsets[NumLandmarks] = {
 	{3, 0, 0}, {-3, 0, 0}, {0, 2.5f, 0}, {0, 0, 3}};
 const FLinearColor AXcxViewerActor::LandmarkColors[NumLandmarks] = {
 	{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {1, 1, 0}};
-// sand, grey stone, sea: apart from each other and from the capsule's and the landmarks' colours
-const FLinearColor AXcxViewerActor::SampleColors[3] = {
-	{0.75f, 0.62f, 0.35f}, {0.25f, 0.25f, 0.25f}, {0.0f, 0.18f, 0.35f}};
+// sand, grey stone, sea, sea floor: apart from each other and from the capsule's and the landmarks' colours
+const FLinearColor AXcxViewerActor::SampleColors[4] = {
+	{0.75f, 0.62f, 0.35f}, {0.25f, 0.25f, 0.25f}, {0.0f, 0.18f, 0.35f}, {0.0f, 0.02f, 0.05f}};
 
 namespace
 {
@@ -179,6 +180,22 @@ void AXcxViewerActor::BeginPlay()
 	float MaxFps = 60;
 	FParse::Value(Cmd, TEXT("XcxMaxFps="), MaxFps);
 	if (GEngine && MaxFps > 0) GEngine->SetMaxFPS(MaxFps);
+	FString SeaDir;
+	if (FParse::Value(Cmd, TEXT("XcxSea="), SeaDir))
+	{
+		XcxSea::FResult Sea = XcxSea::Build(this, SeaDir);
+		if (Sea.Material)
+		{
+			SeaMaterial = Sea.Material;
+			SeaTextures.Append(Sea.Textures);
+			SeaFloor = Sea.Deep;
+			UE_LOG(LogTemp, Display, TEXT("xcx viewer: the game's sea material from %s"), *SeaDir);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Error, TEXT("xcx viewer: no sea material: %s"), *Sea.Error);
+		}
+	}
 	FString SamplePath;
 	if (FParse::Value(Cmd, TEXT("XcxSample="), SamplePath) && !LoadSample(SamplePath))
 	{
@@ -264,7 +281,7 @@ void AXcxViewerActor::Tick(float DeltaSeconds)
 bool AXcxViewerActor::LoadSample(const FString& Path)
 {
 	// tools/xcx_shoreline.py writes it: "XSM1", u32 version 1, f32 sea height, u32 parts; per part u32 kind (0 ground,
-	// 1 rock, 2 water), u32 triangles, 9 f32 a triangle (XCX metres).
+	// 1 rock, 2 sea surface, 3 sea floor), u32 triangles, 9 f32 a triangle (XCX metres).
 	TArray<uint8> B;
 	if (!FFileHelper::LoadFileToArray(B, *Path)) return false;
 	int64 O = 0;
@@ -284,7 +301,7 @@ bool AXcxViewerActor::LoadSample(const FString& Path)
 	for (uint32 P = 0; P < Parts; P++)
 	{
 		uint32 Kind = 0, N = 0;
-		if (!U32(Kind) || !U32(N) || Kind > 2 || O + (int64)N * 36 > B.Num()) return false;
+		if (!U32(Kind) || !U32(N) || Kind > 3 || O + (int64)N * 36 > B.Num()) return false;
 		TArray<FVector> V;
 		TArray<int32> T;
 		V.Reserve(N * 3);
@@ -302,7 +319,10 @@ bool AXcxViewerActor::LoadSample(const FString& Path)
 			T.Append({A, A + 1, A + 2, A, A + 2, A + 1});
 		}
 		Sample->CreateMeshSection_LinearColor(P, V, T, {}, {}, {}, {}, false);
-		Paint(Sample, SampleColors[Kind], P);
+		if (Kind == 2 && SeaMaterial)
+			Sample->SetMaterial(P, SeaMaterial);
+		else
+			Paint(Sample, Kind == 3 && SeaMaterial ? SeaFloor : SampleColors[Kind], P);
 		Total += N;
 	}
 	Sample->SetHiddenInGame(true);

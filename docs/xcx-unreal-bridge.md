@@ -402,13 +402,16 @@ start instead (around x −1230, z 4500, zone 1501), which a warp reaches and wh
 within a radius: bodies named `ground` as the terrain, `lodNoDoll` and `lodNoInner` as rocks, cliffs and trees. Bodies
 named `wall` are left out; their sections use another layout and decode to nonsense. The file it writes (`.xsm`, made
 from the game's data) goes outside the repository: the host project's `GameData` folder. The viewer loads it with
-`-XcxSample=<file>` as a procedural mesh in three flat colours (sand, grey, sea) and hides the grid and landmark
-spheres while it is shown. For the beach, `--at -1230,4500 --radius 200` gives 311 ground and 7,321 rock triangles.
+`-XcxSample=<file>` as a procedural mesh in flat colours (sand, grey, sea) and hides the grid and landmark
+spheres while it is shown. The sea in it is the game's own pair of sea meshes, the surface at −80 and a dark floor at
+−115 ([How the game draws the sea](#how-the-game-draws-the-sea)); the export checks that the surface lies at the height
+of the collision's sea plane. With `-XcxSea` the surface gets the game's water shader instead of a flat colour
+([The sea in the viewer](#the-sea-in-the-viewer)). For the beach, `--at -1230,4500 --radius 200` gives 311 ground and 7,321 rock triangles.
 The terrain's triangles are large (tens of metres), so a triangle counts when its box reaches into the radius.
 
 **Where the water is.** The collision files have no water body. Four measurements agree on a flat sea at −80:
-- The sea-wide file `ma00a_grd` holds two flat `ground` planes over the whole world, at −80 and −130. The export takes
-  the upper one as the water's surface.
+- The sea-wide file `ma00a_grd` holds two flat `ground` planes over the whole world, at −80 and −130. The export
+  checks the drawn surface against the upper one.
 - A party warped over the open sea ([xcx_water_probe.txt](../tools/input/plans/xcx_water_probe.txt)) dips to −81.52,
   then floats at exactly −80.988 at three places: a swimmer is held 0.99 m below the surface.
 - Fitted to a game frame of the beach, the collision's contour at height h meets the game's own sand-water edge best
@@ -462,8 +465,8 @@ scene. Angle A shows two rocks, B three.
 Not yet checked:
 - Drawn models: the sample is collision only. The game's map and prop models and their materials are not converted,
   though xc3_gltf exports them.
-- Waves: the game's sea is a flat mesh whose look moves (scrolling normal maps, below); the sample draws a flat plane
-  at −80 in one colour.
+- The sea's look is compared by eye and by mean colour only ([The sea in the viewer](#the-sea-in-the-viewer)); the
+  waterline test uses the flat colours.
 - Other places: only this beach. Sayram Lake and other water may sit at other heights.
 
 ## How the game draws the sea
@@ -516,11 +519,59 @@ made at `main+0x98ecf0` from `main+0x9a9234` (`XCX_DRAW_CALLERS=3`), which is ca
 was not checked. `XCX_DUMP_MESH=2958` saved both meshes, and their bytes are those of the block above. The block was read with a small program on xc3_lib that prints the models, materials, animations and vertex
 layouts and writes the textures as PNG; it and its output stay outside the repository.
 
-Drawing it in Unreal: import mesh 12 as a static mesh at −80 (and mesh 0 at −115 for the colour under it), and build
-a translucent material from the five textures: the scrolling normal layers weighted by the mask, colour by water
-depth, refraction of the scene behind it, and the reflection lookup. Height and outline then match the game's
-exactly, since the mesh is the game's own. Colours and timing would be matched against the game's pictures, as the
-shoreline test does for the waterline.
+### The sea in the viewer
+
+The viewer draws the sea with the game's own meshes and shader, not an imitation:
+
+- `xcx_shoreline.py export` reads the environment model ([xcx_envmodel.py](../tools/xcx_envmodel.py), our reading of the
+  block's layout, checked against xc3_lib) and writes both meshes whole into the `.xsm` as two parts of their own,
+  kinds 2 (surface) and 3 (floor).
+- `xcx_shoreline.py sea --romfs <romfs> --frame <capture>/passes.txt --out <dir>` writes `sea.json` and the five
+  textures as the game's Mibl files (`.witex`). xc3_tex (xc3_lib's converter, built outside the repository) turns
+  each into a PNG: `xc3_tex <name>.witex <name>.png`. `sea.json` holds the UV mapping (fitted to the mesh's UVs,
+  exact to 1e-2), the nine UV layers with their scroll tracks, the vertex colour, normal and tangent (the same on
+  every vertex) and the uniforms of the sea draw in a frame dump made with `XCX_DUMP_UBO=1`: the colours as the time
+  of day sets them, the two lights, the fog. The view-space directions among them are turned into world space with
+  that frame's camera.
+- `-XcxSea=<dir>` makes the viewer build a translucent, unlit material from them at start
+  ([XcxSea.cpp](../unreal/XcxBridgeViewer/Source/XcxBridgeViewer/Private/XcxSea.cpp) `XcxSea::Build`): two custom
+  HLSL nodes that follow the game's fragment shader step for step, with the numbers from `sea.json` written into the
+  code. Nothing is imported into the host project. The editor's material and texture compilers make the material and
+  the textures' mips at load, which `UnrealEditor.exe -game` allows.
+
+What the material does, in the game's order: the sea's UV from the world position; eight scrolled layers; four
+normal-map samples blended by the mask; the refracted scene read where the normal moves the screen position; the
+scene under the water tinted toward the shallow and deep colours by the water's depth (scene depth minus pixel depth);
+the reflection texture looked up by the reflected view direction; the wave colour lit by both lights; specular
+highlights; a blend by depth and wave alpha; the fog; alpha from the water's depth. It shades in world space where
+the game shades in view space, which changes no dot product.
+
+What differs from the game, and why:
+
+- The game reads a light mask from a full-screen target (slot 6); the material takes it as 1 (no shadow on the water).
+- The constant buffer c1 is not in the frame dump (the dump lists c3 and up). It holds the refraction offset's limits
+  and a horizon fog weight. The material uses ±0.05 and 1; they are guesses.
+- The UV scrolls count the game's animation frames, taken as 30 a second. In the dump every layer stood at frame
+  1199.6, so the tracks are read right, but the rate itself is not measured.
+- The game's samplers filter trilinearly with no anisotropy and a LOD bias of −1; the material samples the same way.
+  With Unreal's default anisotropic filtering the waves looked blotchy where the game's are fine horizontal streaks.
+- The viewer's seabed is the collision's ground in flat sand colour, brighter than the game's textured seabed, so
+  shallow water looks browner.
+
+Checked against the game (replay of the shoreline run, angles A and B, mean colour over a band of open water 1,500 px
+wide, 0–255):
+
+| View | Viewer (R, G, B) | Game (R, G, B) | Spread, viewer / game |
+| --- | --- | --- | --- |
+| A, seq 2199 / f02325 | 142, 134, 160 | 110, 129, 141 | 35–40 / 23–25 |
+| B, seq 2731 / f02912 | 146, 149, 160 | 125, 140, 147 | 23–30 / 26–31 |
+
+Green matches within 9; red is 21 to 32 too high and blue 12 to 19, most of it where the flat sand shows through
+shallow water. The game's tone curve was measured on the same dump to check that the two are comparable: its HDR
+image (median 0.27) maps to the screen close to a plain sRGB encode with a shoulder above about 0.5, and the
+viewer's default view (no post-processing) is an sRGB encode of the same linear values. The texture matches by eye:
+fine ripples streaked along the horizon, and sparkles of the same size and spread. With the game's meshes in the
+`.xsm`, the waterline test in flat colours still passes (11 pictures, worst offset 3.0 px).
 
 ## Milestones and independent tests
 

@@ -64,7 +64,8 @@ TESTS = [
     (['tests/xcx_viewer_test.py', '-v'], BOTH, [],
      'the Unreal bridge viewer without Unreal: its offsets, its camera and projection maths, the screenshot measure'),
     (['tests/xcx_shoreline_test.py', '-v'], BOTH, [],
-     "the bridge viewer's shoreline sample without game data: its file, the ground lookup, the picture measures"),
+     "the bridge viewer's shoreline sample without game data: its file, the ground lookup, the picture measures, "
+     'the sea model reader and the sea draw\'s uniforms'),
     (['tests/avatar_hair_check.py'], BOTH, [], "the creator's hairstyle hooks and the other gender's fit on a made-up UI object"),
     (['tests/avatar_beard_check.py'], BOTH, [], "the creator's Mustache and Beard styles on a made-up UI object, head and picks file"),
     (['tests/player_model_check.py'], BOTH, [], "which field models are the player's, on a made-up region of holder records"),

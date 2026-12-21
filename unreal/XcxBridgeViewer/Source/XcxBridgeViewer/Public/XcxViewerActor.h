@@ -14,8 +14,11 @@
 //                                 anti-aliasing, motion blur or exposure, so screenshots measure geometry)
 //   -XcxNoText                    no status text
 //   -XcxSample=<file.xsm>         a patch of the game's collision and its sea (tools/xcx_shoreline.py export), drawn in
-//                                 flat colours at its place in the world: ground, rocks and the water's surface. The
-//                                 grid and the landmark spheres are left out while it is shown.
+//                                 flat colours at its place in the world: ground, rocks, the sea's surface and the
+//                                 dark sea floor under it. The grid and the landmark spheres are left out while it is
+//                                 shown.
+//   -XcxSea=<dir>                 draw the sample's sea surface with the game's own water shader instead of a flat
+//                                 colour (XcxSea.h; tools/xcx_shoreline.py sea makes the folder)
 #pragma once
 
 #include "CoreMinimal.h"
@@ -27,6 +30,8 @@ class UCameraComponent;
 class UStaticMeshComponent;
 class UMaterialInstanceDynamic;
 class UProceduralMeshComponent;
+class UMaterialInterface;
+class UTexture;
 
 UCLASS()
 class XCXBRIDGEVIEWER_API AXcxViewerActor : public AActor
@@ -54,8 +59,14 @@ private:
 	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Landmarks;
 	UPROPERTY() TObjectPtr<UProceduralMeshComponent> Sample;
 
-	// The sample's colours by part (ground, rock, water); tools/xcx_shoreline.py classifies screenshots by them.
-	static const FLinearColor SampleColors[3];
+	// The game's sea material and its textures (-XcxSea), and the colour of the sea floor it gives.
+	UPROPERTY() TObjectPtr<UMaterialInterface> SeaMaterial;
+	UPROPERTY() TArray<TObjectPtr<UTexture>> SeaTextures;
+	FLinearColor SeaFloor = FLinearColor::Black;
+
+	// The sample's colours by part (ground, rock, sea surface, sea floor); tools/xcx_shoreline.py classifies
+	// screenshots by the first three.
+	static const FLinearColor SampleColors[4];
 
 	FXcxBridgeSource Source;
 	FXcxSample Cur;

@@ -5,6 +5,10 @@ collision and its sea, cut out for the Unreal viewer, and measured against the g
         (.venv-py314: it reads the game's archive) the collision triangles of the region files around (x, z), and the
         sea, as an .xsm file for the viewer's -XcxSample=. Write it outside the repository (the host project on D:,
         or build/): it is made from the game's data.
+    python tools/xcx_shoreline.py sea --romfs <install>/romfs --frame <capture>/passes.txt --out <dir>
+        (.venv-py314) the sea surface's material for the viewer's -XcxSea=: sea.json (its height, UV mapping,
+        colours, scrolling UV layers, and the lights and fog of a frame dump's sea draw) and its five textures as the
+        game's Mibl files (<name>.witex), which xc3_tex turns into the PNG files the viewer loads.
     python tools/xcx_shoreline.py measure <file.xsm> <recording.xbr> <game shots dir> <viewer shots dir>
         (.venv) each still viewer screenshot against the game's own frame with the same camera: the waterline column
         by column, three rocks by their top and bottom edges, and the leader's foot contact; exit 1 if a still
@@ -17,14 +21,15 @@ What it reads of the game (no game data is in this file):
   the meshes' triangles (tools/havok_mesh.py decode). Bodies named "ground" are the terrain; "lodNoDoll" and
   "lodNoInner" the rocks, cliffs and trees placed on it; "wall" the world's edge (its sections use another layout,
   left out).
-- The sea: the sea-wide file ma00a_grd holds two flat "ground" planes over the whole world, at -80 and -130. The
-  upper one is the water's surface: a party warped over the sea settles swimming 0.99 m below it (the leader at
-  -80.988, docs: "The shoreline sample"), and the shoreline it makes with the beach's collision falls on the game's
-  own picture of the water's edge.
+- The sea: the world map's environment model (tools/xcx_envmodel.py; docs: "How the game draws the sea") holds the
+  meshes the game draws it with: the surface (material SEA_01) at -80 and a dark one under it (lambert1) at -115,
+  both over the whole map. The sea-wide collision file ma00a_grd has a flat "ground" plane at the same height, -80,
+  which the export checks: a party warped over the sea settles swimming 0.99 m below it (the leader at -80.988,
+  docs: "The shoreline sample").
 
 The .xsm file (ours; little-endian): "XSM1", u32 version 1, f32 sea height, then u32 part count and per part a u32
-kind (0 ground, 1 rock, 2 water), a u32 triangle count and the triangles as 9 f32 each (XCX metres, x y z per
-corner). The water part is one square at the sea height, 2 x radius a side.
+kind (0 ground, 1 rock, 2 water surface, 3 deep water), a u32 triangle count and the triangles as 9 f32 each (XCX
+metres, x y z per corner). Ground and rock are cut to the radius; the two water parts are the game's whole meshes.
 """
 import argparse
 import json
@@ -39,7 +44,9 @@ sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT))
 
 MAGIC, VERSION = b'XSM1', 1
-GROUND, ROCK, WATER = 0, 1, 2
+GROUND, ROCK, WATER, DEEP = 0, 1, 2, 3
+SEA_MATERIAL, DEEP_MATERIAL = 'SEA_01', 'lambert1'   # the environment model's two sea meshes
+POSITION, TEXCOORD0, COLOUR, NORMAL, TANGENT = 0, 5, 17, 28, 29   # vertex attribute types (tools/xcx_envmodel.py)
 KIND_OF_BODY = {b'ground': GROUND, b'lodNoDoll': ROCK, b'lodNoInner': ROCK}
 SEA_FILE = 'ma00a_grd'
 WORLD_PLANE = 5000.0     # a flat mesh wider than this (metres, x and z) is one of the sea file's world-wide planes
@@ -88,6 +95,7 @@ def sea_height(raw):
 
 def cmd_export(a):
     import beard_mod
+    import xcx_envmodel
     cx, cz = (float(v) for v in a.at.split(','))
     r = a.radius
     arc = beard_mod.Archive(a.romfs)
@@ -115,11 +123,125 @@ def cmd_export(a):
     if sea is None:
         with_sea = arc.get('/map/mapcoli/%s.wihkar' % SEA_FILE)
         sea = sea_height(with_sea)
-    w = [(cx - r, sea, cz - r), (cx + r, sea, cz - r), (cx + r, sea, cz + r), (cx - r, sea, cz + r)]
-    water = [(w[0], w[2], w[1]), (w[0], w[3], w[2])]
-    write_xsm(a.out, sea, {GROUND: parts[GROUND], ROCK: parts[ROCK], WATER: water})
-    print('sea at %.3f; %d ground and %d rock triangles within %g m of (%g, %g) -> %s' %
-          (sea, len(parts[GROUND]), len(parts[ROCK]), r, cx, cz, a.out))
+    env = xcx_envmodel.EnvModel(xcx_envmodel.block(arc))
+    water = env.triangles(env.mesh_of(env.material(SEA_MATERIAL)[0]))
+    deep = env.triangles(env.mesh_of(env.material(DEEP_MATERIAL)[0]))
+    drawn = flat_height(water, SEA_MATERIAL)
+    if abs(drawn - sea) > 1e-3:
+        raise SystemExit('the drawn sea is at %.4f and the collision plane at %.4f' % (drawn, sea))
+    write_xsm(a.out, drawn, {GROUND: parts[GROUND], ROCK: parts[ROCK], WATER: water, DEEP: deep})
+    print('sea at %.3f (drawn and collision); %d ground and %d rock triangles within %g m of (%g, %g); '
+          '%d sea and %d deep triangles -> %s' % (drawn, len(parts[GROUND]), len(parts[ROCK]), r, cx, cz,
+                                                  len(water), len(deep), a.out))
+
+
+def flat_height(tris, what):
+    ys = [p[1] for t in tris for p in t]
+    if max(ys) - min(ys) > 1e-3:
+        raise SystemExit('%s is not flat: %.4f to %.4f' % (what, min(ys), max(ys)))
+    return sum(ys) / len(ys)
+
+
+def fit_plane(xs, zs, values):
+    """values ~ a x + b z + c by least squares (the 3 x 3 normal equations); returns (a, b, c) and the largest
+    error. Plain Python: the sea command runs in .venv-py314, which has no numpy."""
+    n = len(xs)
+    mx, mz, mv = sum(xs) / n, sum(zs) / n, sum(values) / n
+    sxx = sum((x - mx) ** 2 for x in xs)
+    szz = sum((z - mz) ** 2 for z in zs)
+    sxz = sum((x - mx) * (z - mz) for x, z in zip(xs, zs))
+    sxv = sum((x - mx) * (v - mv) for x, v in zip(xs, values))
+    szv = sum((z - mz) * (v - mv) for z, v in zip(zs, values))
+    det = sxx * szz - sxz * sxz
+    a = (sxv * szz - szv * sxz) / det
+    b = (szv * sxx - sxv * sxz) / det
+    c = mv - a * mx - b * mz
+    return [a, b, c], max(abs(a * x + b * z + c - v) for x, z, v in zip(xs, zs, values))
+
+
+def frame_uniforms(passes, c4_21_23):
+    """The uniforms of the sea draw in a frame dump's passes.txt (XCX_DUMP_UBO=1; docs/testing.md, "What a draw is"):
+    the draw whose fragment c4 holds the material's work values 16 to 27 at c4[21] to c4[23]. c3 holds the camera
+    and the sun, c4 the material with the time of day's colours, c6 the fog. Every direction the shader uses (in view
+    space) is also given in the game's world space, turned by the inverse view rotation in c3[11] to c3[13], so the
+    viewer can shade in world space: dot products between them are the same in both."""
+    import re
+    pipes, cur, block = [], None, None
+    for line in Path(passes).read_text(encoding='utf-8', errors='replace').splitlines():
+        if re.match(r'\s+pipe \d+ ', line):
+            cur = {}
+            pipes.append(cur)
+            continue
+        m = re.match(r'\s+(vs|fs) ubo (c\d+) ', line)
+        if m and cur is not None:
+            block = cur.setdefault(m.group(1) + m.group(2), {}) if m.group(1) == 'fs' else None
+            continue
+        if block is not None and line.startswith('      ['):
+            for k, vals in re.findall(r'\[(\d+)\] (\S+ \S+ \S+ \S+)', line):
+                block[int(k)] = [float(x) for x in vals.split()]
+        elif not line.startswith('      '):
+            block = None
+    want = [c4_21_23[i:i + 4] for i in range(0, 12, 4)]
+    found = [p for p in pipes if 'fsc4' in p and 'fsc3' in p and 'fsc6' in p and
+             all(k in p['fsc4'] and max(abs(x - y) for x, y in zip(p['fsc4'][k], w)) < 1e-4
+                 for k, w in zip((21, 22, 23), want))]
+    if not found:
+        raise SystemExit('%s: no draw with the sea material\'s uniforms (was the dump made with XCX_DUMP_UBO=1?)' % passes)
+    p = found[0]
+    c3, c4, c6 = ([p[name].get(k, [0.0] * 4) for k in range(n)] for name, n in (('fsc3', 48), ('fsc4', 27), ('fsc6', 7)))
+    rot = [c3[11][:3], c3[12][:3], c3[13][:3]]
+    world = lambda v: [sum(r[k] * v[k] for k in range(3)) for r in rot]
+    return {'c3': c3, 'c4': c4, 'c6': c6,
+            'world': {'light1': world(c3[25]), 'light2': world(c3[26]), 'up': world(c6[0]), 'sun': world(c6[1])}}
+
+
+def cmd_sea(a):
+    """sea.json and the surface's textures (see the module doc)."""
+    import beard_mod
+    import xcx_envmodel
+    arc = beard_mod.Archive(a.romfs)
+    env = xcx_envmodel.EnvModel(xcx_envmodel.block(arc))
+    index, mat = env.material(SEA_MATERIAL)
+    mesh = env.mesh_of(index)
+    pos = env.attribute(mesh, POSITION, '3f')
+    uv = env.attribute(mesh, TEXCOORD0, '2f')
+    xs, zs = [p[0] for p in pos], [p[2] for p in pos]
+    u, ue = fit_plane(xs, zs, [t[0] for t in uv])
+    v, ve = fit_plane(xs, zs, [t[1] for t in uv])
+    if max(ue, ve) > 1e-2:
+        raise SystemExit('the sea UVs are not a linear map of x and z (largest error %.4f)' % max(ue, ve))
+    vertex = {}
+    for key, kind, fmt, scale in (('colour', COLOUR, '4B', 255.0), ('normal', NORMAL, '4b', 127.0),
+                                  ('tangent', TANGENT, '4b', 127.0)):
+        values = set(env.attribute(mesh, kind, fmt))
+        if len(values) != 1:
+            raise SystemExit('the sea mesh has %d different %s values; the viewer takes one' % (len(values), key))
+        vertex[key] = [c / scale for c in values.pop()]
+    dmesh = env.mesh_of(env.material(DEEP_MATERIAL)[0])
+    colours = sorted(set(env.attribute(dmesh, COLOUR, '4B')))
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    textures = []
+    for slot, t in enumerate(mat['textures']):
+        tex = env.textures[t]
+        (out / (tex['name'] + '.witex')).write_bytes(tex['mibl'])
+        textures.append({'slot': slot, 'name': tex['name'], 'file': tex['name'] + '.witex'})
+    w0 = mat['work_value_start']
+    info = {
+        'material': SEA_MATERIAL,
+        'height': flat_height(env.triangles(mesh), SEA_MATERIAL),
+        'uv': {'u': u, 'v': v},                     # u = u[0] x + u[1] z + u[2], XCX metres
+        'textures': textures,
+        'work_values': list(env.work_values[w0:w0 + 28]),   # 7 vec4: the colours before the UV matrices
+        'layers': env.uv_layers(mat),
+        'vertex': vertex,                                   # the same on every vertex
+        'frame': frame_uniforms(a.frame, env.work_values[w0 + 16:w0 + 28]),
+        'deep': {'material': DEEP_MATERIAL, 'height': flat_height(env.triangles(dmesh), DEEP_MATERIAL),
+                 'colours': [list(c) for c in colours]},
+    }
+    (out / 'sea.json').write_text(json.dumps(info, indent=1) + '\n', encoding='utf-8')
+    print('%s at %.3f: %d UV layers, textures %s, deep colour %s -> %s' % (
+        SEA_MATERIAL, info['height'], len(info['layers']), ', '.join(t['name'] for t in textures), colours, out))
 
 
 def write_xsm(path, sea, parts):
@@ -357,6 +479,10 @@ def main(argv=None):
     e.add_argument('--radius', type=float, default=150.0)
     e.add_argument('--regions', nargs='+', default=list(REGIONS))
     e.add_argument('--out', required=True)
+    s = sub.add_parser('sea')
+    s.add_argument('--romfs', required=True)
+    s.add_argument('--frame', required=True, help="a frame dump's passes.txt with the sea draw's uniforms")
+    s.add_argument('--out', required=True, help='a folder outside the repository: it receives the game\'s textures')
     m = sub.add_parser('measure')
     m.add_argument('xsm')
     m.add_argument('recording')
@@ -368,7 +494,7 @@ def main(argv=None):
     m.add_argument('--min-rock-px', type=int, default=400)
     m.add_argument('--edge-window', type=int, default=12, help='rock edges: search this many rows either side')
     a = ap.parse_args(argv)
-    return {'export': cmd_export, 'measure': cmd_measure}[a.cmd](a) or 0
+    return {'export': cmd_export, 'sea': cmd_sea, 'measure': cmd_measure}[a.cmd](a) or 0
 
 
 if __name__ == '__main__':
