@@ -10,7 +10,9 @@
 //                instance and vertex-or-index counts (indirect draws only counted), its shaders' SPIR-V hashes
 //                (sh_<hash>.spv written once; XCX_DRAW_HIDE takes them), the FNV-1a hashes and lengths of its
 //                program's guest vertex and fragment code (the same in every build; XCX_DRAW_HIDE takes them too) and
-//                the bound textures with their samplers
+//                the bound textures with their samplers, and the vertex input of its first draw: each attribute's
+//                location, NVN format, offset and stream, each stream's stride and bound buffer range, and an indexed
+//                draw's index buffer (XCX_DUMP_BUF takes these addresses to save a mesh)
 //   images.txt   per image: channel min/max, distinct texel values over the image and over its top quarter
 // Sampled 8-bit 2D textures up to TEX2D_CAP texels are copied once each as pass_<seq>_tex<id>_... at the end of the pass
 // that samples them; texture lines carry the storage address, mirror state, upload count and the image's and slot's
@@ -24,6 +26,9 @@
 // XCX_DUMP_UBO=1: each listed pipeline also prints the first 64 vec4 of its user uniform blocks (c3 and up), read from
 // guest memory when the entry is listed. A block the submission rewrites with UpdateUniformBuffer shows its value from
 // before the submission (vk_exec_draw.c upd_note).
+// XCX_DUMP_MESH=<n>[,<n>...]: an indexed draw of n indices (passes.txt "idx", up to 8 counts) also saves its mesh,
+// read from guest memory when its entry is listed: mesh_<pass>_<n>_s<k>.bin, the bound range of each vertex stream it
+// reads, and mesh_<pass>_<n>_ib.bin, its n indices; the vertex input line says how to read them.
 // XCX_DUMP_ONLY=<w>x<h>: only images of that size are copied (the others still count as logged), so passes late in
 // the frame are reached before the PNG cap.
 // XCX_DUMP_SKIP_RUNS=1: a render pass with the same targets as the render pass before it is logged but not copied
@@ -56,6 +61,7 @@ static char dir[400];
 static FILE *passes_f, *images_f;
 static int seq, finished, copied;      // copied: passes and dispatches of the dump frame whose images were copied
 static int skip_runs, dump_ubo;        // XCX_DUMP_SKIP_RUNS, XCX_DUMP_UBO
+static uint32_t want_mesh[8];          // XCX_DUMP_MESH: index counts, 0 = unused
 static uint32_t want_tex[16][2];       // XCX_DUMP_TEX: slot id and 0, or width and height
 static int nwant_tex;
 static uint64_t last_targets;          // targets_sig of the last render pass; 0 after a dispatch
@@ -689,6 +695,64 @@ static uint64_t bindings_hash(const VkExec *ex, const VkPipeInfo *info) {
     return h;
 }
 
+// The index buffer of the draw being prepared (vk_dump_note_index), taken by the next vk_dump_draw; ibuf 0: none.
+static struct { uint64_t ibuf; int itype, base; } note_idx;
+
+void vk_dump_note_index(uint64_t ibuf, int itype, int base_vertex) {
+    plat_mutex_lock(&rec_lock);
+    note_idx.ibuf = ibuf, note_idx.itype = itype, note_idx.base = base_vertex;
+    plat_mutex_unlock(&rec_lock);
+}
+
+// The draw's vertex attributes (va_st words: NVN format, offset, stream), the strides and buffer ranges of the streams
+// they read, and an indexed draw's index buffer.
+// XCX_DUMP_MESH: writes len bytes at guest address addr to <dir>/<name>.bin when they are mapped; says so in b.
+static void save_guest(Str *b, uint64_t addr, uint64_t len, const char *name) {
+    VkMemSpan ms;
+    char path[sizeof dir + 64];
+    if (!addr || !len || !vk_mem_resolve(addr, len, &ms) || ms.avail < len) {
+        sp(b, "    %s: not mapped\n", name);
+        return;
+    }
+    snprintf(path, sizeof path, "%s/%s.bin", dir, name);
+    FILE *f = fopen(path, "wb");
+    int ok = f && fwrite((const void *)(uintptr_t)addr, 1, len, f) == len;
+    if (f) fclose(f);
+    sp(b, "    %s.bin: %llu bytes%s\n", name, (unsigned long long)len, ok ? "" : " (could not be written)");
+}
+
+static void describe_vertex_input(Str *b, const VkExec *ex, const VkPipeState *s, uint32_t count) {
+    static const char *itn[3] = {"u8", "u16", "u32"};
+    uint32_t streams = 0;
+    sp(b, "    vertex input:");
+    for (int i = 0; i < 16; i++) {
+        va_st a;
+        memcpy(&a, &s->vattr[i], sizeof a);
+        if (!s->vattr[i] || !a.fmt) continue;
+        sp(b, " loc%d fmt %u off %u s%u", i, a.fmt, a.offset, a.stream);
+        streams |= 1u << a.stream;
+    }
+    sp(b, "\n");
+    for (int k = 0; k < 16; k++)
+        if (streams >> k & 1)
+            sp(b, "    stream %d: stride %u buf %#llx+%#llx\n", k, s->vstream[k].stride,
+               (unsigned long long)ex->vbuf[k].address, (unsigned long long)ex->vbuf[k].size);
+    if (!note_idx.ibuf) return;
+    sp(b, "    index buffer %#llx %s base vertex %d\n", (unsigned long long)note_idx.ibuf,
+       note_idx.itype >= 0 && note_idx.itype < 3 ? itn[note_idx.itype] : "?", note_idx.base);
+    int want = 0;
+    for (int k = 0; k < 8; k++) want |= want_mesh[k] && want_mesh[k] == count;
+    if (!want || note_idx.itype < 0 || note_idx.itype > 2) return;
+    char name[64];   // seq: the number the pass these draws are in gets when it ends (vk_dump_pass_end)
+    for (int k = 0; k < 16; k++)
+        if (streams >> k & 1) {
+            snprintf(name, sizeof name, "mesh_%04d_%u_s%d", seq, count, k);
+            save_guest(b, ex->vbuf[k].address, ex->vbuf[k].size, name);
+        }
+    snprintf(name, sizeof name, "mesh_%04d_%u_ib", seq, count);
+    save_guest(b, note_idx.ibuf, (uint64_t)count << note_idx.itype, name);
+}
+
 void vk_dump_draw(VkExec *ex, const VkPipeState *s, VkPipeline p, const VkPipeInfo *info, uint32_t count, uint32_t inst,
                   uint64_t ind) {
     plat_mutex_lock(&rec_lock);
@@ -716,9 +780,11 @@ void vk_dump_draw(VkExec *ex, const VkPipeState *s, VkPipeline p, const VkPipeIn
         sp(&b, "    guest vs %016llx/%u fs %016llx/%u\n", (unsigned long long)gv, lv, (unsigned long long)gf, lf);
     }
     describe_bindings(&b, ex, info);
+    describe_vertex_input(&b, ex, s, count);
     ents[nents] = (Ent){p, th, 1, b.s, 0, 0, 0};
     ent_count(&ents[nents++], count, inst, ind);
 out:
+    note_idx.ibuf = 0;   // taken: a later draw that does not note one lists none
     plat_mutex_unlock(&rec_lock);
 }
 
@@ -977,6 +1043,17 @@ void vk_dump_init(void) {
     if (lf && *lf) log_from = strtoull(lf, NULL, 10);
     const char *sr = cfg_get("XCX_DUMP_SKIP_RUNS");
     skip_runs = sr && *sr && *sr != '0';
+    const char *dm = cfg_get("XCX_DUMP_MESH");
+    for (char *q = (char *)dm; q && *q;) {
+        unsigned long n = strtoul(q, &q, 0);
+        for (int k = 0; n && k < 8; k++)
+            if (!want_mesh[k]) {
+                want_mesh[k] = (uint32_t)n;
+                break;
+            }
+        if (*q != ',') break;
+        q++;
+    }
     const char *du = cfg_get("XCX_DUMP_UBO");
     dump_ubo = du && *du && *du != '0';
     const char *only = cfg_get("XCX_DUMP_ONLY");

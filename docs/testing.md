@@ -38,7 +38,7 @@ test hooks: on (XCX_FAKE_PAD XCX_MENU_TEST_CAL)
 | `XCX_START_JUMP=<id>` | The game's own fast travel to that jump (skip travel) id (1 to 65535), 8 s after the field is first ready (below), with no plan: for framing a view by hand. Like any test key, it turns the test hooks on by itself. |
 | `XCX_DUMP_HOTKEY=1` | The frame dump (`XCX_DUMP`, `runtime/vk_dump.c`) captures on demand instead of at a fixed frame: Ctrl+F12 in the game window, or a plan's `framedump` line, captures a frame three presents later into `<XCX_DUMP_DIR>/capNN` (default `dump/cap01`, `dump/cap02`, ...), as often as asked, one capture at a time: a Ctrl+F12 while the last one is still being written is logged and ignored, a plan's `framedump` waits for it. The other `XCX_DUMP_*` keys apply to each capture; a capture of a whole frame can write a few GB of pictures, so `XCX_DUMP_ONLY` (one image size) keeps it small. A capture whose folder can't be written is logged and not made. The keys also reach the game: Left Ctrl is the left stick click in the default bindings, so use Right Ctrl, and F12 presses whatever is bound to it. See [What a draw is](#what-a-draw-is). |
 | `XCX_DRAW_HIDE=<hash>[,<hash>...]` | Skip every draw whose vertex or fragment shader, or whose program's guest code, has one of these hashes (up to 64, hex), the ones the frame dump lists: see [What a draw is](#what-a-draw-is). Each shader or program found is logged (`draw hide: hiding the draws of ...`, up to 64 lines). |
-| `XCX_DRAW_CALLERS=1\|2` | Tally the game's draw calls by the game code that made them, and log the table every 5 s (`draw callers: ...`). `1`: draws of more than one instance; `2`: every draw, indirect ones too. See [What a draw is](#what-a-draw-is). |
+| `XCX_DRAW_CALLERS=1\|2\|3` | Tally the game's draw calls by the game code that made them, and log the table every 5 s (`draw callers: ...`). `1`: draws of more than one instance; `2`: every draw, indirect ones too; `3`: as `2`, with single draws also counted apart by their vertex or index count, to find the code of one draw the frame dump lists. See [What a draw is](#what-a-draw-is). |
 | `XCX_NAV_TRACE=1` | Log the Mods tab's focus around each pad or arrow press (see [Debug traces](#debug-traces)). |
 | `XCX_ROMFS_TRACE=1`, `XCX_ROMFS_TRACE_STACK=<text>` | Write every distinct path the game looks up to `romfs-trace.txt` (see [Debug traces](#debug-traces)); with the second, the guest call chain for paths containing that text. |
 | `XCX_DEV_GRANT=<file>`, `XCX_DEV_GRANT_LOADS=<n>` | Grants, most through the game's own functions, once the field is up after the first save load (or the n-th): a Skell, Skell flight, items, the event scripts' named settings, a ride in the Skell, fuel, gear, a story scene, a chapter title card ([Game state](#game-state)). |
@@ -269,7 +269,15 @@ to recognize a draw.
    and two more frames up the frame-pointer chain, named as `main+0x...`) and its vertex or index count, with the
    instances per call, so the code that builds a draw's instance list can be read. Every 5 s it logs one line per
    site, up to 1536 (in New Los Angeles about 450 with `1`, 600 with `2`), and how many draws were left
-   out when the table was full; the frame that writes them is slower.
+   out when the table was full; the frame that writes them is slower. A single draw (one instance) is tallied by its
+   site alone with `2`; `3` also splits it by count, so a draw the dump lists as `inst 1 idx <n>` has a line of its
+   own.
+4. **`XCX_DUMP_MESH` saves the mesh.** Each listed pipeline also has a `vertex input` line for its first draw: the
+   location, NVN format, offset and stream of each attribute, then each stream's stride and bound buffer range, and an
+   indexed draw's index buffer. Guest addresses change from run to run, so `XCX_DUMP_BUF` can't take them from an
+   earlier dump; `XCX_DUMP_MESH=<n>[,<n>...]` (an `idx` count) writes the vertex streams and indices of the indexed
+   draws with that count as `mesh_<pass>_<n>_s<k>.bin` and `mesh_<pass>_<n>_ib.bin` in the same capture. Searching
+   the game's files for their bytes finds where a mesh is stored.
 
 A plan for a dump, `dump.txt`:
 

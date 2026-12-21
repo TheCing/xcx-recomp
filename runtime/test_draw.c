@@ -6,9 +6,11 @@
 //                                      shader ("vs <hash> fs <hash>" in passes.txt; it changes when our translation
 //                                      does) or the FNV-1a hash of a program's guest code ("guest vs <hash>/<length>
 //                                      fs ...": the same in every build). Up to 64 hashes, hex, 0x optional.
-//   XCX_DRAW_CALLERS=1|2               the game's draw calls tallied by call site: the return address and two more
+//   XCX_DRAW_CALLERS=1|2|3             the game's draw calls tallied by call site: the return address and two more
 //                                      frames up the frame-pointer chain, with the vertex or index count. 1: draws of
-//                                      more than one instance; 2: every direct draw, and indirect draws. Every 5 s the
+//                                      more than one instance; 2: every direct draw, and indirect draws; 3: as 2, with
+//                                      single draws also told apart by their count, to find the site of one draw the
+//                                      frame dump lists (its "idx"). Every 5 s the
 //                                      table goes to the log ("draw callers: ...") and starts over. nvn_api_cmd.c
 //                                      draw_caller walks the guest stack, with the cached page check its interface
 //                                      walk uses.
@@ -119,7 +121,7 @@ static uint64_t dc_since_ns;
 static PlatMutex dc_lock = PLAT_MUTEX_INIT;
 
 void test_draw_caller(const uint64_t lr[3], int32_t count, int32_t inst) {
-    if (inst == 1) count = 0;   // single draws are tallied by call site alone
+    if (inst == 1 && g_test_draw_callers != 3) count = 0;   // single draws are tallied by call site alone
     uint64_t h = (lr[0] ^ lr[1] * 31 ^ lr[2] * 961 ^ (uint64_t)(uint32_t)count << 40) * 0x9E3779B97F4A7C15ull;
     plat_mutex_lock(&dc_lock);
     DcEnt *e = NULL;
@@ -187,15 +189,16 @@ static void callers_frame(uint64_t frame) {
 static void callers_init(void) {
     if (!test_key_set("XCX_DRAW_CALLERS")) return;   // unset, empty or "0": off
     const char *e = test_key("XCX_DRAW_CALLERS");
-    if (strcmp(e, "1") && strcmp(e, "2")) {
-        rt_log("draw callers: XCX_DRAW_CALLERS=%.20s is not 1 or 2: off", e);
+    if (strcmp(e, "1") && strcmp(e, "2") && strcmp(e, "3")) {
+        rt_log("draw callers: XCX_DRAW_CALLERS=%.20s is not 1, 2 or 3: off", e);
         return;
     }
     if (!(dc = calloc(DC_CAP, sizeof *dc)) || !(dc_out = calloc(DC_CAP, sizeof *dc_out)))
         rt_fatal("draw callers: out of memory");
     g_test_draw_callers = *e - '0';
     test_hooks_on_frame(callers_frame);
-    rt_log("draw callers: on (%s), the table every 5 s", g_test_draw_callers == 2 ? "every draw" : "instanced draws");
+    rt_log("draw callers: on (%s), the table every 5 s", g_test_draw_callers == 3   ? "every draw, single draws by count"
+                                                         : g_test_draw_callers == 2 ? "every draw" : "instanced draws");
 }
 
 // ---- plan line framedump

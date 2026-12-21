@@ -193,6 +193,9 @@ void vk_dump_pass_end(VkExec *ex);       // after vkCmdEndRendering
 // draw's argument address (else 0).
 void vk_dump_draw(VkExec *ex, const VkPipeState *s, VkPipeline p, const VkPipeInfo *info, uint32_t count, uint32_t inst,
                   uint64_t ind);
+// Before an indexed draw's binds (op_draw_idx): its index buffer, index type (NVN_INDEX_TYPE_*) and base vertex, which
+// the entry vk_dump_draw starts for that draw lists with its vertex input. Other draws list no index buffer.
+void vk_dump_note_index(uint64_t ibuf, int itype, int base_vertex);
 // The FNV-1a hash and length of a program's guest code for one NVN stage (vk_exec_draw.c), the hash the Effects rows
 // match draws by: it stays when our shader translation changes. 0 when the program has no such stage.
 int vk_exec_guest_hash(const prog_t *p, int nvn_stage, uint64_t *h, uint32_t *len);
