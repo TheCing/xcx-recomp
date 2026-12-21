@@ -36,6 +36,11 @@ namespace
 	const FLinearColor NoseColor(0, 1, 1);      // cyan: 0.6 m in front of the leader at 1.2 m, shows the facing
 	constexpr float LandmarkRadius = 0.2f, CapsuleRadius = 0.35f, CapsuleHeight = 1.8f, NoseRadius = 0.1f;
 	constexpr float NoseAhead = 0.6f, NoseHeight = 1.2f;
+	// The enemy's sphere (tools/xcx_viewer.py ENEMY_HEAD; ORANGE_GREEN tells it from red by hue): orange while observed and alive, dark while
+	// only its last observation is known, grey once depleted. The dim colours fail the measured orange on purpose:
+	// tools/xcx_viewer.py measures only the observed case.
+	const FLinearColor EnemyColors[4] = {{0, 0, 0}, {1, 0.2f, 0}, {0.3f, 0.06f, 0}, {0.3f, 0.3f, 0.3f}};
+	constexpr float EnemyHead = 2.0f, EnemyRadius = 0.3f;
 
 	FString Fmt3(const FVector3f& V) { return FString::Printf(TEXT("%.3f %.3f %.3f"), V.X, V.Y, V.Z); }
 }
@@ -69,6 +74,8 @@ AXcxViewerActor::AXcxViewerActor()
 	UStaticMeshComponent* Nose = AddPart(TEXT("Nose"), TEXT("/Engine/BasicShapes/Sphere.Sphere"), Leader);
 	Nose->SetRelativeLocation(FVector(NoseAhead * 100, 0, NoseHeight * 100));
 	Nose->SetRelativeScale3D(FVector(2 * NoseRadius));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> Sphere(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	if (Sphere.Succeeded()) SphereMesh = Sphere.Object;
 	for (int32 I = 0; I < NumLandmarks; I++)
 	{
 		UStaticMeshComponent* L = AddPart(*FString::Printf(TEXT("Landmark%d"), I), TEXT("/Engine/BasicShapes/Sphere.Sphere"), RootComponent);
@@ -249,6 +256,7 @@ void AXcxViewerActor::Tick(float DeltaSeconds)
 	const bool bMarkers = bAnchor && bLoaded && !bGone && !Sample;
 	for (UStaticMeshComponent* L : Landmarks) L->SetHiddenInGame(!bMarkers);
 	if (bMarkers) DrawGrid();
+	ShowEnemy(!bGone && bLoaded);
 	if (Sample)
 	{
 		const bool bShow = bLoaded && !bGone;
@@ -397,6 +405,45 @@ void AXcxViewerActor::SetCamera(const FXcxSample& S)
 	bHaveCamera = true;
 }
 
+void AXcxViewerActor::ShowEnemy(bool bShow)
+{
+	// The track the current sample follows; none in its last sample (gone), so the proxy goes with it.
+	const uint32 Track = bHaveSample && Cur.EnemyTrack && !Cur.EnemyHas(XBE_GONE) ? Cur.EnemyTrack : 0;
+	if (Track != EnemyTrack)
+	{
+		if (Enemy)
+		{
+			UE_LOG(LogTemp, Display, TEXT("xcx viewer: enemy track %u: proxy removed (seq %llu)"), EnemyTrack, Cur.Seq);
+			Enemy->DestroyComponent();
+			Enemy = nullptr;
+		}
+		EnemyTrack = Track;
+		EnemyLook = 0;
+		if (Track)
+		{
+			Enemy = NewObject<UStaticMeshComponent>(this, *FString::Printf(TEXT("EnemyTrack%u"), Track));
+			Enemy->SetupAttachment(RootComponent);
+			Enemy->SetUsingAbsoluteLocation(true);
+			Enemy->SetStaticMesh(SphereMesh);
+			Enemy->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Enemy->SetCastShadow(false);
+			Enemy->SetRelativeScale3D(FVector(2 * EnemyRadius));
+			Enemy->RegisterComponent();
+			UE_LOG(LogTemp, Display, TEXT("xcx viewer: enemy track %u: proxy made (seq %llu, handle %08x)"), Track,
+				Cur.Seq, Cur.EnemyHandle);
+		}
+	}
+	if (!Enemy) return;
+	const int32 Look = Cur.EnemyHas(XBE_DEPLETED) ? 3 : Cur.EnemyHas(XBE_SEEN) ? 1 : 2;
+	if (Look != EnemyLook) Paint(Enemy, EnemyColors[Look]), EnemyLook = Look;
+	const FVector3f Head = Cur.EnemyPos + FVector3f(0, EnemyHead, 0);
+	Enemy->SetWorldLocation(ToUnreal(Head));
+	Enemy->SetHiddenInGame(!bShow);
+	// A thin line down to its feet, in a dull brown that no measured colour accepts (in the sphere's own orange, its
+	// edges passed as red and pulled the red landmark's centroid off by up to 60 px).
+	if (bShow) DrawDebugLine(GetWorld(), ToUnreal(Cur.EnemyPos), ToUnreal(Head), FColor(120, 90, 40), false, -1, 0, 0);
+}
+
 void AXcxViewerActor::DrawGrid() const
 {
 	// 1 m squares over 40 m around the anchor, in the anchor's horizontal plane; every fifth line brighter.
@@ -420,6 +467,7 @@ void AXcxViewerActor::ShowStatus(double Now) const
 	{
 		GEngine->AddOnScreenDebugMessage(9002, 1.f, W, TEXT(""));
 		GEngine->AddOnScreenDebugMessage(9003, 1.f, W, TEXT(""));
+		GEngine->AddOnScreenDebugMessage(9004, 1.f, W, TEXT(""));
 		return;
 	}
 	FString Line = FString::Printf(TEXT("seq %llu  update %llu  frame %llu  scene %u  zone %u  build %s%s"), Cur.Seq,
@@ -430,6 +478,12 @@ void AXcxViewerActor::ShowStatus(double Now) const
 	GEngine->AddOnScreenDebugMessage(9002, 1.f, W, Line);
 	GEngine->AddOnScreenDebugMessage(9003, 1.f, W, FString::Printf(TEXT("leader %s facing %.1f  anchor %s"),
 		*Fmt3(Cur.Pos), Cur.Facing, bAnchor ? *Fmt3(Anchor) : TEXT("none")));
+	const uint32 F = Cur.EnemyFlags;
+	GEngine->AddOnScreenDebugMessage(9004, 1.f, W, Cur.EnemyTrack
+		? FString::Printf(TEXT("enemy track %u  handle %08x  at %s%s%s%s"), Cur.EnemyTrack, Cur.EnemyHandle,
+			*Fmt3(Cur.EnemyPos), F & XBE_SEEN ? TEXT("") : TEXT("  (not seen)"), F & XBE_DEPLETED ? TEXT("  depleted") : TEXT(""),
+			F & XBE_GONE ? TEXT("  gone") : TEXT(""))
+		: FString(TEXT("no enemy followed")));
 }
 
 void AXcxViewerActor::Shoot(const FString& Name, double Now)

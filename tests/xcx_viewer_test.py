@@ -55,7 +55,7 @@ def fake_screenshot(s, anchor, mirror=False):
     img = np.zeros((H, W, 3), np.uint8)
     yy, xx = np.mgrid[0:H, 0:W]
     rgb = {'red': (255, 0, 0), 'green': (0, 255, 0), 'blue': (0, 0, 255), 'yellow': (255, 255, 0),
-           'cyan': (0, 255, 255)}
+           'cyan': (0, 255, 255), 'orange': (255, 124, 0)}
     for _, colour, p in xv.markers(s, anchor):
         px, py = xv.project(s, p, W, H)
         if mirror:
@@ -73,7 +73,7 @@ class Viewer(unittest.TestCase):
                 c[name] = int(val)
             for name, val in re.findall(r'#define\s+(XB[RM]_[A-Z_]+)\s+(0x[0-9A-Fa-f]+|[0-9]+)u?\b', text):
                 c[name] = int(val, 0)
-            for name, bit in re.findall(r'\b(XB[RM]_[A-Z_]+)\s*=\s*1u\s*<<\s*([0-9]+)', text):
+            for name, bit in re.findall(r'\b(XB[RME]_[A-Z_]+)\s*=\s*1u\s*<<\s*([0-9]+)', text):
                 c[name] = 1 << int(bit)
         plugin = (PLUGIN_SAMPLE_H).read_text(encoding='utf-8')
         found = 0
@@ -81,7 +81,7 @@ class Viewer(unittest.TestCase):
             self.assertIn(name, c, f'{name} is not in the C headers')
             self.assertEqual(int(val, 0), c[name], name)
             found += 1
-        for name, bit in re.findall(r'constexpr\s+\w+\s+(XB[RM]_[A-Z_]+)\s*=\s*1u\s*<<\s*([0-9]+);', plugin):
+        for name, bit in re.findall(r'constexpr\s+\w+\s+(XB[RME]_[A-Z_]+)\s*=\s*1u\s*<<\s*([0-9]+);', plugin):
             self.assertEqual(1 << int(bit), c[name], name)
             found += 1
         self.assertGreater(found, 30)
@@ -136,7 +136,7 @@ class Viewer(unittest.TestCase):
                     self.assertGreater(worst, 50)
                 else:
                     self.assertEqual(problems, [])
-                    self.assertEqual(len(rows), 4 * 5)
+                    self.assertEqual(len(rows), 4 * 5 + 2)   # the enemy in two views (the third is depleted)
                     self.assertLess(worst, 0.25)   # a rasterised disc's centroid
 
 

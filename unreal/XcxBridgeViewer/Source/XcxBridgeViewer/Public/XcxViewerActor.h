@@ -1,5 +1,5 @@
 // The viewer (docs/xcx-unreal-bridge.md, "The viewer"): moves a camera and a leader capsule from each bridge sample,
-// and draws a ground grid and four landmarks around the place the leader stood when the scene began. Says on screen
+// shows the enemy the recorder follows (an orange sphere 2 m above its feet, one proxy per track), and draws a ground grid and four landmarks around the place the leader stood when the scene began. Says on screen
 // when no game is connected, when samples stop (stale) and while the game loads. Command-line options:
 //
 //   -XcxPid=<pid>                 live from that process (default: the first xcx.exe with a block)
@@ -59,6 +59,14 @@ private:
 	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Landmarks;
 	UPROPERTY() TObjectPtr<UProceduralMeshComponent> Sample;
 
+	// The followed enemy's proxy: made for one track and removed when that track ends or another begins, so nothing
+	// of an old track (a reused handle) carries over. EnemyLook is the colour it has: 0 none yet, 1 observed, 2 not
+	// observed in this sample (its last observation), 3 depleted.
+	UPROPERTY() TObjectPtr<UStaticMesh> SphereMesh;
+	UPROPERTY() TObjectPtr<UStaticMeshComponent> Enemy;
+	uint32 EnemyTrack = 0;
+	int32 EnemyLook = 0;
+
 	// The game's sea material and its textures (-XcxSea), and the colour of the sea floor it gives.
 	UPROPERTY() TObjectPtr<UMaterialInterface> SeaMaterial;
 	UPROPERTY() TArray<TObjectPtr<UTexture>> SeaTextures;
@@ -94,6 +102,7 @@ private:
 	void SetCamera(const FXcxSample& S);
 	void FindAnchor(const FXcxSample& S);
 	void DrawGrid() const;
+	void ShowEnemy(bool bShow);
 	void ShowStatus(double Now) const;
 	void Shoot(const FString& Name, double Now);
 	void RunShots(double Now);

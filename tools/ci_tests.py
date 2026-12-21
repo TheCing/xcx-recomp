@@ -62,7 +62,8 @@ TESTS = [
     (['tests/xcx_bridge_share_test.py', '-v'], BOTH, [],
      "the bridge's shared-memory block (runtime/xcx_bridge_share.c): torn reads, reader and writer restarts, refusals"),
     (['tests/xcx_viewer_test.py', '-v'], BOTH, [],
-     'the Unreal bridge viewer without Unreal: its offsets, its camera and projection maths, the screenshot measure'),
+     'the Unreal bridge viewer without Unreal: its offsets, its camera and projection maths, the screenshot measure '
+     '(the enemy sphere among the markers)'),
     (['tests/xcx_shoreline_test.py', '-v'], BOTH, [],
      "the bridge viewer's shoreline sample without game data: its file, the ground lookup, the picture measures, "
      'the sea model reader and the sea draw\'s uniforms'),

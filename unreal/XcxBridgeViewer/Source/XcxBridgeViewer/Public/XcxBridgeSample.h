@@ -39,6 +39,12 @@ namespace XcxBridge
 	constexpr uint32 XBR_FACING = 1u << 2;
 	constexpr uint32 XBR_CAMERA = 1u << 4;
 	constexpr uint32 XBR_VIEWPORT = 1u << 5;
+	constexpr uint32 XBE_SEEN = 1u << 0;       // the enemy's flags (XBR_OFF_ENEMY_FLAGS)
+	constexpr uint32 XBE_START = 1u << 1;
+	constexpr uint32 XBE_GONE = 1u << 2;
+	constexpr uint32 XBE_DEPLETED = 1u << 3;
+	constexpr uint32 XBE_KEY = 1u << 4;
+	constexpr uint32 XBE_TARGETED = 1u << 5;
 
 	// runtime/xcx_bridge_share.h
 	constexpr uint32 XBM_MAGIC = 0x4D524258u;   // "XBRM"
@@ -75,6 +81,7 @@ struct XCXBRIDGEVIEWER_API FXcxSample
 	FVector3f EnemyPos = FVector3f::ZeroVector;
 
 	bool Has(uint32 Flag) const { return (Flags & Flag) == Flag; }
+	bool EnemyHas(uint32 Flag) const { return (EnemyFlags & Flag) == Flag; }
 
 	// Decodes one sample of version 2 (XBR_SAMPLE_BYTES) or 1 (XBR_LEADER_ONLY_BYTES; the size is in its header, and
 	// B must hold that many bytes); false (and Error says why) on a wrong magic, version or size.

@@ -350,6 +350,12 @@ Milestone 3: an Unreal plugin, [unreal/XcxBridgeViewer](../unreal/XcxBridgeViewe
   aspect ratio.
 - A magenta capsule (0.35 m radius, 1.8 m tall) at the leader's feet, turned to its facing, with a cyan nose 0.6 m
   in front of it at 1.2 m. It has no collision, physics or gravity.
+- The enemy the recorder follows ([The enemy](#the-enemy)): an orange sphere (0.3 m radius) 2 m above its feet, with
+  a thin brown line down to them. It is dark orange in a sample that did not observe the enemy (the position is
+  its last observation) and grey once the enemy is depleted. Each track gets a proxy of its own
+  (`AXcxViewerActor::ShowEnemy`), made when the track first shows and removed with its last sample (`gone`) or when
+  another track takes its place. Nothing of an old track carries over to a new one, even with the game's handle
+  reused. The status line names the track, its handle and position, and whether it was observed.
 - A 1 m ground grid and four landmarks around the anchor, which is where the leader stood when the scene began.
   The landmarks are spheres 3 m toward +x (red) and −x (green), 2.5 m up (blue) and 3 m toward +z (yellow), all in
   XCX coordinates. Red and green are the left/right pair.
@@ -386,7 +392,8 @@ The viewer's options (`-XcxPid`, `-XcxShots`, `-XcxShotSeqs`, `-XcxShotEvery`, `
 the rest) are listed in [XcxViewerActor.h](../unreal/XcxBridgeViewer/Source/XcxBridgeViewer/Public/XcxViewerActor.h).
 Each screenshot is saved with the sample it shows, so `xcx_viewer.py measure` can project the same markers with the
 game's matrices on its own and compare. The measurement leaves out a marker the capsule covers or touches, because
-its centroid would move.
+its centroid would move. It measures the enemy's sphere only when it is observed and not depleted (full orange), and
+tells orange from red by hue: the sphere's shaded rim has red's low green but orange's ratio of green to red.
 
 **Checks without Unreal.** `tests/xcx_viewer_test.py`, run in CI, checks four things:
 - The plugin's copy of the sample and block offsets matches the C headers.
@@ -402,7 +409,9 @@ its centroid would move.
 - an off-centre projection.
 
 It screenshots each one at 1920×1080. All 17 markers the capsule leaves clear land within 0.42 px of where the game's
-matrices put them. With a mirrored basis the red and green landmarks would trade sides, hundreds of pixels off.
+matrices put them. Since milestone 5 an enemy stands in three of the views (the third depleted); the run of
+21 December 2026 found 18 markers, the two orange spheres among them, within 0.42 px, and the depleted sphere grey
+where it belongs. With a mirrored basis the red and green landmarks would trade sides, hundreds of pixels off.
 
 **Live, beside the game** (one muted game, standing for 70 s, then a camera turn and a run while turning;
 [xcx_viewer_live.txt](../tools/input/plans/xcx_viewer_live.txt)):
@@ -425,6 +434,15 @@ matrices put them. With a mirrored basis the red and green landmarks would trade
   with the leader standing where it was. To stop them with the game still running, the run suspended the game's
   process for 4 s. The viewer said STALE once nothing new had come for 0.5 s, hid the capsule, and was live again
   on the first sample after the game resumed. Every change of state is also written to the viewer's log.
+
+**The enemy, beside the game** (milestone 5): the viewer replayed the enemy test run of 21 December 2026
+([The enemy](#the-enemy)) and shot 14 samples across its three tracks: observed, depleted, each track's last sample and
+one with no track. Its log shows one proxy made and removed per track, removed exactly at the `gone` sample. The
+orange sphere landed within 0.2 px of the game's matrices in all five shots where it was clear of the capsule and in
+front of the camera. Laid over the game's own frames, it sits on the game's target marker, behind the Skell in one,
+and on the enemy taking the damage numbers in the fight. Two landmark measurements in that replay fail for reasons
+of the landmarks, not the enemy. The party stood 480 m from the anchor in one shot, so the landmarks were too small to
+find. In two others the red landmark was cut by the picture's edge, which moves its centroid.
 
 Not yet checked:
 - Letterboxed or non-16:9 windows. The viewport rectangle is assumed to fill the target, as it did in every run.
@@ -625,7 +643,7 @@ starts. Keep the experiment off by default.
 | 2 | Add the local snapshot transport and a console reader ([The transport](#the-transport)). | Replay synthetic samples. Stall, disconnect and restart the reader. Check for torn reads, invalid versions and blocked game frames. |
 | 3 | Add the Unreal grid, camera and capsule viewer ([The viewer](#the-viewer)). | Replay a synthetic axis test that includes a left/right landmark pair, so a mirrored basis shows at once, then compare live views. Aim for at most two pixels of static landmark error at 1080p. Measure moving error separately. |
 | 4 | Convert and place one local shoreline sample ([The shoreline sample](#the-shoreline-sample)). | Compare three landmarks, the waterline and player foot contact at two camera angles. Reload the area twice. |
-| 5 | Track one enemy as a proxy. | Follow its marker through combat, despawn and a return visit. Check that a reused handle never revives the old proxy. |
+| 5 | Track one enemy as a proxy ([The enemy](#the-enemy); the sphere in [The viewer](#the-viewer)). | Follow its marker through combat, despawn and a return visit. Check that a reused handle never revives the old proxy. |
 | 6 | Test a replacement background beneath XCX's UI. | Use a generated test pattern. Verify menus, fades, resizing and immediate fallback with no viewer connected. |
 
 After these tests, decide separately whether to pursue full actor animation, world
