@@ -329,6 +329,32 @@ and turns while the map is open, and is released and made again over two closes 
 player on another continent (the checks are tested only with both on the same one) or in an interior, three or four players (one marker only today), the other player
 leaving while the map is open.
 
+### Taking members out of the party
+
+The host's AI members are copied in the guest's game (see "Players" above). When the host took a member out in
+Active Members, the slot's object was no longer updated and nothing told the guest. The copy stood still and stayed
+for the rest of the session. Members put back later were matched against those frozen copies (friend's report,
+2026-12-21).
+
+The game's own word for "this actor is gone" is the object's state 2 (`runtime/coop_native_presence.h`). The guest
+already uses it for the player and the Skells.
+- **Host** (`runtime/coop_native_companions.c`, host_member_gone and host_member_back): a slot with no member (record
+  mode 0, no actor) gets state 2 through the game's setter main+0x447610, and the object's update keeps running so that
+  the state is sent. The slot's Skell object gets state 2 the same way. When a member is put in the slot, the object
+  takes the new character's block, then its earlier state.
+- **Guest** (guest_gone): the game does not remove the copy by itself. If the copy still stands a second after state
+  2 arrives, the guest asks for the game's event 0x4a with selector 2 once, which removes it. When the state comes
+  back, the game builds the copy by itself; the guest asks for the creation only if nothing stands 1.5 s later.
+
+Tested with two games on one computer:
+- The host took Mia out of the last slot (the guest's copy and her Skell went away), then put Elma in the empty slot
+  (the guest got Elma and her Skell).
+- The host took Lin out of the middle slot. The game leaves the gap; it does not move Mia up. The guest removed Lin's
+  copy, and Mia's stayed. Lin put back in the same slot was built again on the guest (by the creation asked after
+  1.5 s).
+- Not yet fixed: a Skell built again in the middle of a session shows 41,000 HP on the guest where the host shows
+  57,400 (Ares 90, Lv. 80, both times).
+
 ### Return to Skell
 
 The main menu's Party > Return to Skell takes the player back to the Skell they left in the field. During a session it

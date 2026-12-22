@@ -4,6 +4,7 @@
 #include "coop_native_player_binding.h"
 #include "coop_native_player_slot.h"
 #include "coop_native_party_slot.h"
+#include "coop_native_presence.h"
 #include "coop_native_player_flow.h"
 #include "coop_native_player_packet.h"
 #include "coop_native_skell.h"
@@ -86,6 +87,8 @@ typedef struct Owned {
     unsigned char identity[0x40],skell_identity[0x40];unsigned identity_known,skell_identity_known;
     unsigned skell_gone;uint16_t skell_present_state;   /* V368: state 2 set on the Skell object while the slot has no Skell */
     XcxNativePlayerBindingState skell_binding;
+    /* State 2 set on the object while its slot has no member (host_member_gone). */
+    unsigned gone;uint16_t present_state;
 } Owned;
 static Owned owned[XCX_PARTY_SLOTS];
 static unsigned host_role;
@@ -745,6 +748,66 @@ static void movement_diag(Cpu *c,const char *side) {
             w[0],w[1],w[2],w[3],w[4],w[5],w[6],w[7],w[8],w[9],w[10],w[11],w[12],w[13],w[14],w[15],w[16],w[17],w[18],w[19],w[20],w[21],w[22],w[23],w[24],w[25],w[26],w[27],w[28],w[29],w[30],w[31]);
     }
 }
+/* A member taken out of the party in Active Members (friend's test
+   2026-12-21: the copy on the other game stood still and stayed after the
+   host removed members, and the members put back later were out of step).
+   The object of an emptied slot was simply no longer updated, so the other
+   game kept the copy it had built for it. The original's word for "this
+   actor is gone" is the object's state 2 (coop_native_presence.h): the owner
+   sets it through the online interface, 0x447610(interface, 3, object pair,
+   2), as coop_native_players.c presence does for the player's own object and
+   host_skell above for a slot without a Skell. The object's update goes on
+   running so that the state block is sent, and the slot's Skell object is
+   given state 2 by host_skell (the emptied slot names no Skell). The
+   receiving game removes the copy (xcx_native_companions_tick, guest_gone).
+   The object is kept: a member put in the slot later takes it again
+   (host_member_back). */
+static int object_update(Cpu *c,Owned *o,unsigned slot,uint64_t interface) {
+    uint8_t before=0,after=0;
+    if(field(o->object,0)!=PLAYER_VTABLE || field(o->object,0x20)!=o->id || !rd(o->object+0x1a5c,&before,1)){host_fail(o,slot,"object identity before its update");return 0;}
+    (void)call(c,MAIN(0x43e140),1,o->object,0,0,0,0,0);
+    if(!rd(o->object+0x1a5c,&after,1) || after!=(uint8_t)(before+1)){host_fail(o,slot,"the object's update did not run");return 0;}
+    /* As for the player's object: while the interface's events byte is
+       clear the original does not record the last posted state, and the
+       state block would be marked on every update. */
+    uint8_t events=1;uint16_t state=0;uint32_t posted=0;
+    if(rd(interface+0x21,&events,1) && !events && rd(o->object+0x64,&state,2) && rd(o->object+0x1a50,&posted,4) && posted!=state)
+        *(volatile uint32_t *)(uintptr_t)(o->object+0x1a50)=state;
+    return 1;
+}
+static int set_state(Cpu *c,Owned *o,uint64_t interface,unsigned state,uint16_t *before,uint16_t *after) {
+    if(!o->scratch || field(o->object,0)!=PLAYER_VTABLE || field(o->object,0x20)!=o->id || !rd(o->object+0x64,before,2) ||
+       field(field(interface,0),0x78)!=MAIN(0x447610) || !rt_dispatch_lookup(MAIN(0x447610)))return 0;
+    uint64_t pair=(uint64_t)(uintptr_t)(o->scratch+0x60);
+    memcpy(o->scratch+0x60,&o->object,8);memcpy(o->scratch+0x68,&o->control,8);
+    (void)call(c,MAIN(0x447610),4,interface,3,pair,state,0,0);
+    (void)rd(o->object+0x64,after,2);
+    return 1;
+}
+static void host_member_gone(Cpu *c,Owned *o,unsigned slot,uint64_t interface,unsigned role) {
+    if(!o->gone) {
+        uint16_t before=0,after=0;
+        if(!set_state(c,o,interface,XCX_NATIVE_PRESENCE_GONE_STATE,&before,&after))return;   /* tried again at the next update */
+        o->gone=1;o->present_state=before;
+        /* The member's actor is gone with it: a member put in the slot later
+           has a new actor, which takes the object as after a world reset. */
+        o->handle=0;memset(&o->binding,0,sizeof o->binding);o->refusals=0;
+        rt_log("native companions: host: party slot %u: the slot's member was taken out of the party; object %llx state %u -> %u by the original setter 0x447610 (gone), its update goes on",
+            slot,(unsigned long long)o->id,(unsigned)before,(unsigned)after);
+    }
+    host_skell(c,o,slot,interface,role);
+    (void)object_update(c,o,slot,interface);
+}
+static void host_member_back(Cpu *c,Owned *o,unsigned slot,uint64_t interface) {
+    uint16_t before=0,after=0;
+    if(!set_state(c,o,interface,o->present_state?o->present_state:1,&before,&after))return;
+    o->gone=0;
+    char name[32]={0};uint64_t characters=field(MAIN(0x1f90530),0);
+    if(characters)(void)rd(characters+0x510+UINT64_C(0x748)*slot,name,sizeof name-1);
+    for(unsigned k=0;k<sizeof name-1 && name[k];k++)if(name[k]<32 || name[k]>126)name[k]='?';
+    rt_log("native companions: host: party slot %u: %s was put in the slot; object %llx state %u -> %u by the original setter 0x447610 (back)",
+        slot,name,(unsigned long long)o->id,(unsigned)before,(unsigned)after);
+}
 void xcx_native_companions_publish(Cpu *c,uint64_t interface,unsigned role) {
     if(!c || !interface || role!=1 || !enabled())return;   /* the host's companions are the shared ones */
     if(atomic_flag_test_and_set_explicit(&host_lock,memory_order_acquire))return;
@@ -786,7 +849,12 @@ void xcx_native_companions_publish(Cpu *c,uint64_t interface,unsigned role) {
         Owned *o=&owned[slot];
         if(o->fault)continue;
         uint32_t handle=word(PARTY,0xc+0x14*slot);uint64_t actor=resolve(handle);unsigned mode=slot_mode(slot);
-        if(!xcx_native_companion_published(slot,remote_slot,mode,actor!=0))continue;
+        if(!xcx_native_companion_published(slot,remote_slot,mode,actor!=0)) {
+            /* A slot without a member (record mode 0, no actor) whose object
+               was published: the member was taken out in Active Members. */
+            if(o->object && slot!=remote_slot && !mode && !handle)host_member_gone(c,o,slot,interface,role);
+            continue;
+        }
         if(!o->created){host_create(c,o,slot,interface,role,actor,handle);continue;}
         /* V325 (run native-auto-v324-20261125-082659: after the host's fast
            travel nothing more was published for its followers; the world
@@ -828,6 +896,9 @@ void xcx_native_companions_publish(Cpu *c,uint64_t interface,unsigned role) {
             if(memcmp(v,hv[slot],2) && hl<200){memcpy(hv[slot],v,2);hl++;
                 rt_log("native companions: host: tick %llu slot %u object %llx: block version %u, revision %u",(unsigned long long)frame_step_ticks(),slot,(unsigned long long)o->id,v[0],v[1]);}
         }
+        /* After the new member's character block above, so that the other
+           game builds the member who is there now. */
+        if(o->object && o->gone && handle==o->handle)host_member_back(c,o,slot,interface);
         if(o->object)host_skell(c,o,slot,interface,role);
         /* V308: the update does not wait for the attach (it publishes the
            character block and the state; the actor feeds position and the
@@ -835,16 +906,7 @@ void xcx_native_companions_publish(Cpu *c,uint64_t interface,unsigned role) {
         if(!o->object || handle!=o->handle)continue;
         /* The object's own update, once per session update, as for the
            player's object (coop_native_players.c publish). */
-        uint8_t before=0,after=0;
-        if(field(o->object,0)!=PLAYER_VTABLE || field(o->object,0x20)!=o->id || !rd(o->object+0x1a5c,&before,1)){host_fail(o,slot,"object identity before its update");continue;}
-        (void)call(c,MAIN(0x43e140),1,o->object,0,0,0,0,0);
-        if(!rd(o->object+0x1a5c,&after,1) || after!=(uint8_t)(before+1)){host_fail(o,slot,"the object's update did not run");continue;}
-        /* As for the player's object: while the interface's events byte is
-           clear the original does not record the last posted state, and the
-           state block would be marked on every update. */
-        uint8_t events=1;uint16_t state=0;uint32_t posted=0;
-        if(rd(interface+0x21,&events,1) && !events && rd(o->object+0x64,&state,2) && rd(o->object+0x1a50,&posted,4) && posted!=state)
-            *(volatile uint32_t *)(uintptr_t)(o->object+0x1a50)=state;
+        if(!object_update(c,o,slot,interface))continue;
         if(!o->logged_update){o->logged_update=1;
             float p[3]={0},q[3]={0};(void)rd(actor+0x50,p,12);(void)rd(o->object+0xe8,q,12);
             rt_log("native companions: host: party slot %u: the object's own update 0x43e140 runs each session update; actor %.1f %.1f %.1f object %.1f %.1f %.1f",
@@ -918,6 +980,11 @@ typedef struct Received {
        +0x218) last reported; a change means the host put another member in
        the slot. Read-only (V367). */
     unsigned char identity[0x40];unsigned identity_known;
+    /* The host took the slot's member out of its party (object state 2,
+       guest_gone): 1 while the copy stands, 2 once it is removed; when it
+       happened, whether the removal was asked for, and when the state came
+       back (the creation is asked for after a delay, guest tick). */
+    unsigned gone,retire_asked;uint64_t gone_ms,back_ms;
 } Received;
 static Received received[XCX_PARTY_SLOTS];   /* indexed by this game's slot */
 /* V430 (user's V428 session: the copies of the host's Skell followers did not
@@ -1330,6 +1397,32 @@ static void activate_on_foot(Cpu *c,Received *r,unsigned i,uint32_t handle,uint6
         rt_log("native companions: guest: party slot %u: the copy %08x stood on foot without the active-body bit (flags %08x, selector %u, part object enabled %u); original pair 0x1753ec(%u,1), 0x111d68(%u,1,0): flags %08x%s; now flags %08x, part object enabled %u; call %u",
             i,handle,flags,(unsigned)selector,enabled,i,i,after_pair,(after_pair&8u)?"":"; the slot function skipped it, its own call 0xf94f8(actor,0,..) made",after,enabled_after,r->activations);
 }
+/* The host took the slot's member out of its party: its object reports state 2
+   (host_member_gone). The receiving object's update of the original posts
+   event 0x4a with the state as selector when the state changes, and selector
+   2 retires the actor that holds the object (coop_native_presence.h). If the
+   copy still holds the object a second later, that event is asked for here
+   once, as the creation (selector 1) is asked for in the guest tick. The
+   slot's reservation is kept for a member the host puts back. */
+static void guest_gone(Cpu *c,Received *r,unsigned i,uint64_t interface,uint64_t now) {
+    uint32_t handle=word(PARTY,0xc+0x14*i);uint64_t actor=resolve(handle);
+    int holds=actor && field(actor,0x1c8)==r->object;
+    if(!r->gone) {
+        r->gone=1;r->gone_ms=now;r->retire_asked=0;r->ready=0;r->attempted=0;
+        rt_log("native companions: guest: party slot %u: the host took its member out of the party (object %llx state 2); copy %08x %s",
+            i,(unsigned long long)r->id,handle,holds?"stands, removal follows":"is not standing");
+    }
+    if(holds && !r->retire_asked && now-r->gone_ms>=1000 && rt_dispatch_lookup(MAIN(0x445f80))) {
+        r->retire_asked=1;
+        (void)call(c,MAIN(0x445f80),5,interface,0x4a,3,XCX_NATIVE_PRESENCE_GONE_STATE,r->object,0);
+        rt_log("native companions: guest: party slot %u: copy %08x still holds the object a second later; the original event 0x4a selector 2 asked once",i,handle);
+    }
+    if(!holds && r->gone==1) {
+        r->gone=2;
+        rt_log("native companions: guest: party slot %u: the copy is removed (party handle %08x, record mode %u)%s",
+            i,handle,slot_mode(i),r->retire_asked?" after the event asked here":" by the original");
+    }
+}
 static int reserve_guest_slot(Received *r,Cpu *c,unsigned i,uint32_t master_handle,uint64_t now) {
     if(!r->begun) {
         if(now<r->next_ms)return 0;
@@ -1385,7 +1478,7 @@ void xcx_native_companions_tick(Cpu *c,uint64_t controller,uint64_t interface,ui
         }
         {   /* V326, read-only: where a companion's slot stands, every 2 s while it is not ready. */
             static uint64_t diag_ms[XCX_PARTY_SLOTS];static unsigned diag_count;
-            if(!r->ready && now-diag_ms[i]>=2000 && diag_count<120){diag_ms[i]=now;diag_count++;
+            if(!r->ready && r->gone!=2 && now-diag_ms[i]>=2000 && diag_count<120){diag_ms[i]=now;diag_count++;
                 uint16_t st=0;int8_t os=-1;uint32_t wp=9,ap=9;uint64_t q=field(MAIN(0x1fefcb0),0);
                 (void)rd(r->object+0x64,&st,2);(void)rd(r->object+0x1d8,&os,1);(void)rd(field(controller,8)+0xc98,&wp,4);if(q)(void)rd(q+0x40,&ap,4);
                 rt_log("native companions: guest: diag party slot %u: other player's slot reserved %d, begun %u phase %u (%s) attempted %u, object state %u slot %d, party handle %08x Skell %08x mode %u, capacity %d flow ready %d world pending %u actor queue pending %u",
@@ -1408,6 +1501,15 @@ void xcx_native_companions_tick(Cpu *c,uint64_t controller,uint64_t interface,ui
                 rt_log("native companions: guest: party slot %u: the host's object %llx %s %s; party handle %08x, record mode %u; read-only",
                     i,(unsigned long long)r->id,r->identity_known?"now carries another member's character block:":"carries the character block of",name,word(PARTY,0xc+0x14*i),slot_mode(i));
                 memcpy(r->identity,now_id,sizeof now_id);r->identity_known=1;
+            }
+        }
+        {
+            uint16_t state=0;(void)rd(r->object+0x64,&state,2);
+            if(!xcx_native_presence_shown(state)){guest_gone(c,r,i,interface,now);continue;}
+            if(r->gone) {
+                r->gone=0;r->back_ms=now;r->attempted=0;r->ready=0;
+                rt_log("native companions: guest: party slot %u: the host put a member in the slot again (object %llx state %u); the copy is built again",
+                    i,(unsigned long long)r->id,(unsigned)state);
             }
         }
         /* V328 (run native-auto-v327-20261125-084656: after a world reset the
@@ -1440,6 +1542,10 @@ void xcx_native_companions_tick(Cpu *c,uint64_t controller,uint64_t interface,ui
            tick. The flow passes its own answer instead. */
         int creating=!player_ready;
         for(unsigned k=1;k<XCX_PARTY_SLOTS;k++)if(k!=i && received[k].object && received[k].attempted && !received[k].ready && !received[k].fault)creating=1;
+        /* After a member is put back the original's own state event may build
+           the copy (the actor check above then marks it ready): it is given
+           1.5 s before the creation is asked for here. */
+        if(r->back_ms && now-r->back_ms<1500)continue;
         if(!r->attempted && state==1 && capacity_ok && !creating) {
             uint32_t world_pending=1,actor_pending=1;uint64_t actor_queue=field(MAIN(0x1fefcb0),0);int8_t object_slot=-1;
             if(!rd(field(controller,8)+0xc98,&world_pending,4) || world_pending || !actor_queue ||
