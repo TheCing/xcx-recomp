@@ -387,7 +387,8 @@ What runs now:
   reset when the other player's character is still the one the flow built, in its slot and held by the received object,
   and the area is unchanged. The new handle is taken over and nothing is reserved again.
 - **AI members** (`runtime/coop_native_companions.c`). The host compares each member's whole block, so a member's gear
-  change is sent like a member change.
+  change is sent like a member change. The member's state block is marked changed 30 and 120 updates after a new
+  block (object_update), for the same owed read as the player's.
 
 A read-only log line reports the received block's checksum, version and revision on each game ("character block
 checksum", `runtime/coop_native_player_flow.c`).
@@ -397,6 +398,8 @@ Tested with two games on one computer:
   and rebuilt the host's character, block version 2.
 - The guest changed its melee weapon. The host loaded the new models and rebuilt the guest's character.
 - In both directions the shared enemies stayed.
+- The host gave Lin Ultra Ceramic Haven II in place of Advanced Titanium Shield. The guest built her again with the new
+  shield's model, at the read the follow-up mark brought. Without that mark the rebuild never came.
 
 Not done:
 - The other game builds the character twice per change, first from the stale block and then from the right one, a
@@ -404,7 +407,6 @@ Not done:
 - The enemy, Skell and player layers still take the menu close for a world reset. The guest's shared-enemy copies are
   removed and built again, as after a fast travel. One "character rebuilt in place" signal from the player layer would
   spare that.
-- A member's gear change on the host wasn't tried yet.
 
 ### Return to Skell
 

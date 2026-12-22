@@ -89,6 +89,9 @@ typedef struct Owned {
     XcxNativePlayerBindingState skell_binding;
     /* State 2 set on the object while its slot has no member (host_member_gone). */
     unsigned gone;uint16_t present_state;
+    /* Updates of the object counted, and the two updates after a new block at
+       which its state block is marked changed (object_update). */
+    unsigned updates,follow[2];
 } Owned;
 static Owned owned[XCX_PARTY_SLOTS];
 static unsigned host_role;
@@ -777,6 +780,19 @@ static void movement_diag(Cpu *c,const char *side) {
 static int object_update(Cpu *c,Owned *o,unsigned slot,uint64_t interface) {
     uint8_t before=0,after=0;
     if(field(o->object,0)!=PLAYER_VTABLE || field(o->object,0x20)!=o->id || !rd(o->object+0x1a5c,&before,1)){host_fail(o,slot,"object identity before its update");return 0;}
+    /* The other game raises the member's appearance revision in the read that
+       brings a new block version, and posts the rebuild only at its next read
+       of the object (0x43ebbc). A member standing still publishes nothing
+       more, and the rebuild stayed owed (guest log 20261221: Lin's new shield,
+       "block version 1 (before this read 0), revision 0" and no read after
+       it). The state block is marked changed 30 and 120 updates after a new
+       block, as the original update marks it (0x43e18c: orr 2 into object
+       +0x78), and as coop_native_players.c gear_refresh does for the player. */
+    o->updates++;
+    for(unsigned k=0;k<2;k++)if(o->follow[k] && o->updates==o->follow[k]) {
+        o->follow[k]=0;
+        *(volatile uint32_t *)(uintptr_t)(o->object+0x78)=word(o->object,0x78)|2u;
+    }
     (void)call(c,MAIN(0x43e140),1,o->object,0,0,0,0,0);
     if(!rd(o->object+0x1a5c,&after,1) || after!=(uint8_t)(before+1)){host_fail(o,slot,"the object's update did not run");return 0;}
     /* As for the player's object: while the interface's events byte is
@@ -904,6 +920,7 @@ void xcx_native_companions_publish(Cpu *c,uint64_t interface,unsigned role) {
                 rt_log("native companions: host: party slot %u: %s %s; object %llx given its character block by the original 0x449710 (object +0x218 %s the block)",
                     slot,same_member?"the gear changed of":"the slot's member is now",name,(unsigned long long)o->id,memcmp(in_object,now_id,sizeof now_id)?"differs from":"equals");
                 memcpy(o->identity,now_id,sizeof now_id);
+                o->follow[0]=o->updates+30;o->follow[1]=o->updates+120;
             }
         }
         if(o->object) {   /* V403, read-only: the block version and revision of the host's own object. */
