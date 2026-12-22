@@ -352,8 +352,13 @@ Tested with two games on one computer:
 - The host took Lin out of the middle slot. The game leaves the gap; it does not move Mia up. The guest removed Lin's
   copy, and Mia's stayed. Lin put back in the same slot was built again on the guest (by the creation asked after
   1.5 s).
-- Not yet fixed: a Skell built again in the middle of a session shows 41,000 HP on the guest where the host shows
-  57,400 (Ares 90, Lv. 80, both times).
+
+A Skell's HP is worked out when it is built, from its pilot, and does not change after. The guest builds a received
+Skell only once its slot's character exists (`runtime/coop_native_skell.c`, remote_update). At session start and
+after a world reset that was already the order. When a member is put back, the two objects come back in the same update
+and the Skell was built first: Lin's Ares 90 (Lv. 80) showed 41,000 HP on the guest, 57,400 on the host. With the
+wait both show 57,400. A read-only log line, "Skell HP slot", reports each party Skell's HP on both games when it
+changes (`runtime/coop_native_companions.c`, skell_hp_watch).
 
 ### Return to Skell
 

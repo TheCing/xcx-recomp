@@ -884,10 +884,23 @@ static void remote_update(Cpu *c,uint64_t interface) {
             }
             uint8_t slot_record_mode=0;
             int entered=remote[i].mapped_slot && rd(field(MAIN(0x1f90530),0)+0x28+0xb0*remote[i].mapped_slot+0x12,&slot_record_mode,1) && (slot_record_mode&0x20);
-            if(!remote[i].mapped_slot || building || !cleared || !entered) {
+            /* The Skell's HP is worked out when it is built, from its pilot,
+               and is not changed after (Ares 90, Lv. 80: 57,400 with the pilot
+               built first, 41,000 without). At session start and after a world
+               reset the slot's character is built first; when the host puts a
+               member back in a slot (coop_native_companions.c, host_member_back)
+               both objects come back in the same update and the original update
+               built the Skell at once. It waits for its pilot: the slot's
+               character actor holding a received object (+0x1c8). */
+            uint32_t pilot_handle=0;
+            if(remote[i].mapped_slot)(void)rd(PARTY+0xc+0x14*remote[i].mapped_slot,&pilot_handle,4);
+            uint64_t pilot=resolve(pilot_handle);
+            int piloted=pilot && field(pilot,0x1c8);
+            if(!remote[i].mapped_slot || building || !cleared || !entered || !piloted) {
                 if(waits<12){waits++;
                     rt_log("native skell: remote Skell object %llx: its update waits this tick (%s)",(unsigned long long)remote[i].id,
-                        !remote[i].mapped_slot?"its party slot here is not known yet":building?"another received Skell is still being built":!entered?"its slot's character is not entered in the party record yet":"this game's own Skell of a borrowed slot is still being retired");}
+                        !remote[i].mapped_slot?"its party slot here is not known yet":building?"another received Skell is still being built":!entered?"its slot's character is not entered in the party record yet":
+                        !cleared?"this game's own Skell of a borrowed slot is still being retired":"its slot's character, the pilot, is not built yet");}
                 continue;
             }
             building=1;

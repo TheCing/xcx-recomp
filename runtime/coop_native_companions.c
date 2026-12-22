@@ -609,6 +609,18 @@ static void animation_array_watch(const char *side) {
         memcpy(kept[slot].e,now_e,8ull*n);
     }
 }
+/* Read-only: the HP of each party slot's Skell (battle object actor +0x200,
+   +0x250 current, +0x254 most), logged when it changes. */
+static void skell_hp_watch(const char *side) {
+    static int32_t last[XCX_PARTY_SLOTS][2];static uint32_t last_handle[XCX_PARTY_SLOTS];static unsigned lines;
+    for(unsigned slot=0;slot<XCX_PARTY_SLOTS && lines<200;slot++) {
+        uint32_t handle=word(PARTY,0x10+0x14*slot);uint64_t actor=resolve(handle),battle=actor?field(actor,0x200):0;int32_t hp[2]={0,0};
+        if(battle)(void)rd(battle+0x250,hp,8);
+        if(handle==last_handle[slot] && !memcmp(hp,last[slot],sizeof hp))continue;
+        last_handle[slot]=handle;memcpy(last[slot],hp,sizeof hp);lines++;
+        rt_log("native companions: %s: Skell HP slot %u Skell %08x battle %llx hp %d/%d record mode %u",side,slot,handle,(unsigned long long)battle,hp[0],hp[1],slot_mode(slot));
+    }
+}
 static void movement_diag(Cpu *c,const char *side) {
     static uint64_t last;static unsigned count;static float before[XCX_PARTY_SLOTS][3];
     uint64_t now=plat_now_ms();
@@ -812,7 +824,7 @@ void xcx_native_companions_publish(Cpu *c,uint64_t interface,unsigned role) {
     if(!c || !interface || role!=1 || !enabled())return;   /* the host's companions are the shared ones */
     if(atomic_flag_test_and_set_explicit(&host_lock,memory_order_acquire))return;
     host_role=role;
-    movement_diag(c,"host");skell_animation_changes(c,"host");animation_array_watch("host");request_list_watch("host");
+    movement_diag(c,"host");skell_hp_watch("host");skell_animation_changes(c,"host");animation_array_watch("host");request_list_watch("host");
     {   /* V357 EXPERIMENT, diagnostic only (Active Members is greyed out for the
            host while a guest is connected; V355: not the session question;
            V356: not the party record's mode getter). native_party_probe =
@@ -1453,7 +1465,7 @@ void xcx_native_companions_tick(Cpu *c,uint64_t controller,uint64_t interface,ui
     if(!c || !controller || !interface || !enabled())return;
     if(atomic_flag_test_and_set_explicit(&guest_lock,memory_order_acquire))return;
     uint64_t now=plat_now_ms();
-    movement_diag(c,"guest");skell_animation_changes(c,"guest");animation_array_watch("guest");request_list_watch("guest");
+    movement_diag(c,"guest");skell_hp_watch("guest");skell_animation_changes(c,"guest");animation_array_watch("guest");request_list_watch("guest");
     for(unsigned i=1;i<XCX_PARTY_SLOTS;i++) {
         Received *r=&received[i];
         if(r->fault || i==remote_player_slot || (!r->object && !host_party_join))continue;
