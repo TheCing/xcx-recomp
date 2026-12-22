@@ -483,6 +483,95 @@ static void presence(Cpu *c,int ready) {
                                          "gameplay is live again, the state from before is set again",
         (unsigned)before,(unsigned)after,word(players.object,0x78),skell?"set as well":"not registered, nothing set");
 }
+/* Gear changed during a session (friend's test 2026-12-21: a weapon changed
+   on one game did not change on the other). The other game builds this
+   player's character from the character block in the player's object. The
+   game sends a new block through its own refresh 0x462c80: it builds the
+   avatar's block (0xd5dc, then 0x34a700 into a buffer) and gives it to the
+   setter 0x449710, which raises the object's block version (+0x560); the other
+   game's post-read turns the new version into creation event 0x4a selector 4
+   and builds the character again. The game calls that refresh through 0x4def50
+   when a menu that changed gear closes, but before the new gear is in the
+   avatar's data, so the block it sends still holds the old gear (host log
+   20261221-214942: 35 bytes of the gear part differ right after it); on the
+   guest it finds no object at all.
+
+   Every 30 publications the block the game would build now is compared with
+   the one built at the check before (the object's own copy is no reference:
+   on the guest its first 0x40 bytes and a few more hold values the built block
+   leaves at 0). When it differs at two checks in a row, the new block is given
+   to the setter as the refresh does (gear_send). Publications run only while
+   the world runs, so nothing is sent while the player is still in the menus.
+   The refresh itself finds the object through the session's own player
+   lookup, which finds nothing on the guest (block version 0 -> 0 there), so
+   the setter is called with this game's object. */
+static int gear_send(Cpu *c,unsigned char *block,uint8_t *before,uint8_t *after) {
+    if(!players.scratch || field(field(players.interface,0),0xb0)!=MAIN(0x449710) || !rt_dispatch_lookup(MAIN(0x449710)))return 0;
+    (void)rd(players.object+0x560,before,1);
+    uint64_t pair=(uint64_t)(uintptr_t)(players.scratch+0x60);
+    memcpy(players.scratch+0x60,&players.object,8);memcpy(players.scratch+0x68,&players.control,8);
+    (void)call4(c,MAIN(0x449710),players.interface,3,pair,(uint64_t)(uintptr_t)block);
+    (void)rd(players.object+0x560,after,1);
+    return 1;
+}
+static void gear_refresh(Cpu *c) {
+    static unsigned char *buffer,previous[0x348];static unsigned ticks,differs,known,refreshes,follow[2];static uint8_t sent_version;
+    ++ticks;
+    /* The other game's post-read 0x43ebbc raises the appearance revision in
+       the read that brought the new block version, and posts the creation
+       event for a revision only at its next read of the object
+       (0x43ebd8..0x43ec28 come before 0x43ec50..0x43ec64). A player who
+       stands still or rides a Skell publishes nothing more, and the event
+       stayed owed (guest log 20261221-214537: "version 2, revision 2, posted
+       for 1" until the end of the run). The state block is marked changed
+       30 and 120 publications after the block was sent, as the original
+       update marks it (0x43e18c: orr 2 into object +0x78): each mark is one
+       more record of this object, and one more read on the other game. */
+    for(unsigned k=0;k<2;k++)if(follow[k] && ticks==follow[k]) {
+        follow[k]=0;
+        *(volatile uint32_t *)(uintptr_t)(players.object+0x78)=word(players.object,0x78)|2u;
+    }
+    if(ticks%30)return;
+    if(!rt_dispatch_lookup(MAIN(0xd5dc)) || !rt_dispatch_lookup(MAIN(0x34a700)))return;
+    if(!buffer)buffer=mem_kernel_alloc(0x380,16);
+    if(!buffer)return;
+    memset(buffer,0,0x380);
+    (void)call(c,MAIN(0xd5dc),1,(uint64_t)(uintptr_t)buffer,0,0);
+    (void)call(c,MAIN(0x34a700),1,(uint64_t)(uintptr_t)buffer,0,0);
+    /* The game's own refresh has run since the last check (the host's does
+       when a menu that changed gear closes: block version 0 -> 1 in the logs
+       of 20261221-213056 and -214212, before this check saw the change). The
+       setter 0x43e708 copies the block's gear part to the object unchanged
+       (0x279 bytes, block +0x78 -> object +0x290). When that part of the
+       object is what the game would build now, the refresh has sent this
+       gear and the check sends nothing: two versions a second apart are two
+       builds of the character on the other game. When it is not (the refresh
+       ran before the new gear was in the avatar's data), the comparison
+       below sends the block as for any other change. */
+    uint8_t version=0;unsigned char held[0x279];(void)rd(players.object+0x560,&version,1);
+    if(known && version!=sent_version && rd(players.object+0x290,held,sizeof held)) {
+        unsigned stale=0;for(unsigned k=0;k<sizeof held;k++)stale+=held[k]!=buffer[0x78+k];
+        sent_version=version;
+        if(refreshes<50)rt_log("native players: gear check: the game's own refresh set the player's character block (block version %u); %u byte(s) of its gear part differ from the block built now%s",
+            (unsigned)version,stale,stale?"":"; nothing is sent by the check");
+        if(!stale){differs=0;memcpy(previous,buffer,sizeof previous);return;}
+    }
+    sent_version=version;
+    if(!known){known=1;memcpy(previous,buffer,sizeof previous);
+        rt_log("native players: gear check: the player's character block is watched; a change is sent with the original setter 0x449710");return;}
+    unsigned first=0,last=0,count=0;
+    for(unsigned k=0;k<sizeof previous;k++)if(buffer[k]!=previous[k]){if(!count)first=k;last=k;count++;}
+    if(!count){differs=0;return;}
+    if(++differs<2)return;
+    differs=0;
+    uint8_t before=0,after=0;
+    if(!gear_send(c,buffer,&before,&after))return;
+    memcpy(previous,buffer,sizeof previous);sent_version=after;
+    follow[0]=ticks+30;follow[1]=ticks+120;
+    if(++refreshes<=50)
+        rt_log("native players: gear check: the player's character block changed (%u bytes, +0x%x..0x%x); sent again by the original setter 0x449710, block version %u -> %u",
+            count,first,last,(unsigned)before,(unsigned)after);
+}
 static int publish(Cpu *c) {
     if(players.fault)return 0;
     if(!players.publish || players.closing || players.binding.phase!=1)return 1;
@@ -545,6 +634,7 @@ static int publish(Cpu *c) {
     if(!players.publishing) {
         players.publishing=1;rt_log("native players: original local publication update active; mission appearance events remain disabled");
     }
+    gear_refresh(c);
     /* V209: the local player's Skell network object, which the original
        mission setup creates right after the type-3 object (coop_native_skell.h). */
     xcx_native_skell_publish(c,players.interface,players.role);

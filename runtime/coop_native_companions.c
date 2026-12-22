@@ -84,7 +84,7 @@ typedef struct Owned {
     unsigned char *skell_scratch;
     /* V365: what the object was last given: the start of the slot's character
        block (the name field) and of its Skell record. */
-    unsigned char identity[0x40],skell_identity[0x40];unsigned identity_known,skell_identity_known;
+    unsigned char identity[0x348],skell_identity[0x40];unsigned identity_known,skell_identity_known;
     unsigned skell_gone;uint16_t skell_present_state;   /* V368: state 2 set on the Skell object while the slot has no Skell */
     XcxNativePlayerBindingState skell_binding;
     /* State 2 set on the object while its slot has no member (host_member_gone). */
@@ -888,18 +888,22 @@ void xcx_native_companions_publish(Cpu *c,uint64_t interface,unsigned role) {
                blocks, so the guest kept Lin and Hope). The slot's block is
                another character's: the original setter is given it, as at
                creation and as the owner's refresh 0x462c80 does; the
-               object's update below publishes it. */
+               object's update below publishes it. The whole block is compared
+               (0x348 bytes), not only the name at its start, so a member's
+               gear changed in the menus is sent as well (friend's test
+               2026-12-21, coop_native_players.c gear_refresh for the player). */
             uint64_t characters=field(MAIN(0x1f90530),0),block=characters?characters+0x510+UINT64_C(0x748)*slot:0;unsigned char now_id[sizeof o->identity];
             if(block && o->identity_known && o->scratch && rd(block,now_id,sizeof now_id) && memcmp(now_id,o->identity,sizeof now_id)) {
                 uint64_t output=(uint64_t)(uintptr_t)(o->scratch+0x60);
                 memcpy(o->scratch+0x60,&o->object,8);memcpy(o->scratch+0x68,&o->control,8);
                 (void)call(c,MAIN(0x449710),4,interface,3,output,block,0,0);
-                memcpy(o->identity,now_id,sizeof now_id);
+                int same_member=!memcmp(now_id,o->identity,0x40);
                 char name[32]={0};(void)rd(block,name,sizeof name-1);
                 for(unsigned k=0;k<sizeof name-1 && name[k];k++)if(name[k]<32 || name[k]>126)name[k]='?';
                 unsigned char in_object[sizeof o->identity]={0};(void)rd(o->object+0x218,in_object,sizeof in_object);
-                rt_log("native companions: host: party slot %u: the slot's member is now %s; object %llx given its character block by the original 0x449710 (object +0x218 %s the block's start)",
-                    slot,name,(unsigned long long)o->id,memcmp(in_object,now_id,sizeof now_id)?"differs from":"equals");
+                rt_log("native companions: host: party slot %u: %s %s; object %llx given its character block by the original 0x449710 (object +0x218 %s the block)",
+                    slot,same_member?"the gear changed of":"the slot's member is now",name,(unsigned long long)o->id,memcmp(in_object,now_id,sizeof now_id)?"differs from":"equals");
+                memcpy(o->identity,now_id,sizeof now_id);
             }
         }
         if(o->object) {   /* V403, read-only: the block version and revision of the host's own object. */

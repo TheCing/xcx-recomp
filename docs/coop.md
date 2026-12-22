@@ -360,6 +360,52 @@ and the Skell was built first: Lin's Ares 90 (Lv. 80) showed 41,000 HP on the gu
 wait both show 57,400. A read-only log line, "Skell HP slot", reports each party Skell's HP on both games when it
 changes (`runtime/coop_native_companions.c`, skell_hp_watch).
 
+### Changing gear
+
+The other game builds each player's character, and the host's AI members, from a character block held in their
+network object (property key 6, object +0x218 to +0x564; version byte at +0x560). A gear change during a session did
+not reach the other game (friend's report, 2026-12-21), for three reasons:
+- **Stale refresh.** When a menu that changed gear closes, the game sends the player's block itself (main+0x4def50 to
+  main+0x462c80 to the setter main+0x449710). But the avatar's data doesn't hold the new gear yet, so the block it
+  sends holds the old gear. On the guest the refresh finds no object at all.
+- **Rebuilt character mistaken for a world reset.** The same menu close builds the player's own character again: party
+  slot 0 gets a new actor and handle, and nothing else in the world changes. The player layer took the new handle for a
+  world reset and reserved the other player's slot again. Its guard found the other player's living character there and
+  waited forever. Meanwhile every outbound carrier with a property record was held ("world rebind pending"), so nothing
+  left the game until the end of the session.
+- **AI members compared by name only.** The host compared only the first 0x40 bytes of each member's block, the name.
+
+What runs now:
+- **Gear check** (`runtime/coop_native_players.c`, gear_refresh and gear_send). About once a second, on both games, the
+  player's block is built as the game would build it now (main+0xd5dc, then main+0x34a700). When it differs from the
+  previous one at two checks in a row, it goes to the setter with this game's own object. After the game's own refresh,
+  the gear part already in the object (+0x290, 0x279 bytes) is compared first. If it matches, nothing more is sent.
+  - The other game raises the appearance revision in the read that brings the new version. It posts the rebuild only at
+    its next read of the object, and a player standing still publishes nothing more. So the state block is marked changed
+    30 and 120 publications after a send, which gives the other game that read.
+- **Rebuilt character** (`runtime/coop_native_player_flow.c`, master_replaced). A new handle in slot 0 is not a world
+  reset when the other player's character is still the one the flow built, in its slot and held by the received object,
+  and the area is unchanged. The new handle is taken over and nothing is reserved again.
+- **AI members** (`runtime/coop_native_companions.c`). The host compares each member's whole block, so a member's gear
+  change is sent like a member change.
+
+A read-only log line reports the received block's checksum, version and revision on each game ("character block
+checksum", `runtime/coop_native_player_flow.c`).
+
+Tested with two games on one computer:
+- The host changed its melee weapon. The guest loaded the host's new weapon models (the same files the host loaded)
+  and rebuilt the host's character, block version 2.
+- The guest changed its melee weapon. The host loaded the new models and rebuilt the guest's character.
+- In both directions the shared enemies stayed.
+
+Not done:
+- The other game builds the character twice per change, first from the stale block and then from the right one, a
+  few seconds apart.
+- The enemy, Skell and player layers still take the menu close for a world reset. The guest's shared-enemy copies are
+  removed and built again, as after a fast travel. One "character rebuilt in place" signal from the player layer would
+  spare that.
+- A member's gear change on the host wasn't tried yet.
+
 ### Return to Skell
 
 The main menu's Party > Return to Skell takes the player back to the Skell they left in the field. During a session it

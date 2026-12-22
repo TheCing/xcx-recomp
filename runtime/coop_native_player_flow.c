@@ -2459,6 +2459,36 @@ static void flow_rebind(Cpu *c,uint32_t master_handle){
     rebind_pending=1;rebind_attempts=0;rebind_since=plat_now_ms();rebind_last=0;rebind_reason=NULL;rebind_reported=0;
     (void)c;
 }
+/* The game builds the local player's character again without a world reset
+   when its gear changes in the menus: closing the menu gives party slot 0 a
+   new actor and a new handle (host log 20261221-213056: master 00080002 ->
+   00308002 right after the game's own block refresh, 0x45e710 asked from
+   0x4def80 and 0x462cb0), and every other actor of the world stays, the other
+   player's character included. flow_rebind takes any new master for a world
+   reset and reserves the other player's slot again; its guard then finds the
+   other player's living character there instead of the offline companion a
+   reset restores ("slot1 guard: offline actor"), is refused for the rest of
+   the session, and every outbound carrier with a property record is held as
+   "world rebind pending": the changed character block never left the game.
+   When the other player's character is still the one this flow created, in
+   its party slot and held by the received object, and the area is the same,
+   only the master is new: it is taken over here and in the slot reservation
+   (whose release guard compares the master), and nothing is reserved again. */
+static int master_replaced(uint32_t master_handle){
+    uint64_t master=resolve(master_handle);XcxCoopAreaSnapshot a={0};
+    if(rebind_pending || !flow.ready || flow.slot.phase!=XCX_NATIVE_SLOT_RESERVED || !master || !flow.remote_handle ||
+       !flow.remote_actor || word(MAIN(0x1df58d0),0xc)!=master_handle ||
+       word(MAIN(0x1df58d0),REMOTE_ENTRY)!=flow.remote_handle || resolve(flow.remote_handle)!=flow.remote_actor ||
+       field(flow.remote_actor,0x1c8)!=flow.remote_object || field(flow.remote_actor,0x1d0)!=flow.remote_control ||
+       !xcx_coop_observe_area(MOD_MAIN_BASE,rd,&a) || memcmp(&a,&flow.area,sizeof a))return 0;
+    static unsigned notes;
+    if(notes<16){notes++;
+        rt_log("native remote player: this game's character was built again without a world reset (master %08x -> %08x); the other player's character %08x is still in party slot index %u, its slot reservation is kept",
+            flow.master_handle,master_handle,flow.remote_handle,remote_slot);}
+    flow.master_handle=master_handle;flow.slot.master_handle=master_handle;flow.slot.master=master;
+    if(first_slot_saved){first_slot.master_handle=master_handle;first_slot.master=master;}
+    return 1;
+}
 /* V136: the reset restores the offline companion gradually; its records were
    not yet ordinary at the first tick. Retry the unchanged original
    reservation guard every 250 ms for up to 20 s; the guard decides. */
@@ -2554,7 +2584,7 @@ int xcx_native_player_flow_tick(Cpu *c,uint64_t controller,unsigned role,uint64_
     }
     if(relaxed_flow() && !flow.closing && owner(c) && controller==flow.controller && role==flow.role &&
        local==flow.local_object && local_control==flow.local_control) {
-        if(master_handle!=flow.master_handle)flow_rebind(c,master_handle);
+        if(master_handle!=flow.master_handle && !master_replaced(master_handle))flow_rebind(c,master_handle);
         if(rebind_pending && !rebind_reserve(c))goto done;
         else if(!world()) {
             /* V135: the party slot0 handle changes before the players layer
@@ -2716,6 +2746,20 @@ int xcx_native_player_flow_tick(Cpu *c,uint64_t controller,unsigned role,uint64_
                 rt_log("native remote player: received pose %.3f,%.3f,%.3f actor %.3f,%.3f,%.3f peak-y %.3f hp %d/%d rebinds %u",
                     p[0],p[1],p[2],a[0],a[1],a[2],peak_valid?peak:a[1],hp[0],hp[1],flow_rebinds);
             peak_valid=0;
+            /* Read-only: a checksum of the received character block (object
+               +0x218, 0x348 bytes) and the party handle of the other player's
+               character, logged when either changes: a new block (gear changed
+               on the other game) and the character the original builds again
+               for it. */
+            static uint32_t seen_sum,seen_handle;static uint8_t seen_v[3];static unsigned lines;unsigned char block[0x348];uint8_t v[3]={0};
+            if(lines<100 && rd(flow.remote_object+0x218,block,sizeof block)) {
+                uint32_t sum=2166136261u;for(unsigned k=0;k<sizeof block;k++)sum=(sum^block[k])*16777619u;
+                uint32_t handle=word(MAIN(0x1df58d0),REMOTE_ENTRY);
+                (void)rd(flow.remote_object+0x560,&v[0],1);(void)rd(flow.remote_object+0x569,&v[1],1);(void)rd(flow.remote_object+0x1a5d,&v[2],1);
+                if(sum!=seen_sum || handle!=seen_handle || memcmp(v,seen_v,3)){seen_sum=sum;seen_handle=handle;memcpy(seen_v,v,3);lines++;
+                    rt_log("native remote player: the other game's object %llx: character block checksum %08x, version %u, revision %u, posted for %u; its character %08x",
+                        (unsigned long long)field(flow.remote_object,0x20),sum,v[0],v[1],v[2],handle);}
+            }
         }
     }
 done:atomic_flag_clear_explicit(&lock,memory_order_release);return quiet;
